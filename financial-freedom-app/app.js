@@ -5,16 +5,18 @@ const KEY = "folio-v4", OLD_KEY = "folio-v3";
 const TABS = [
   ["today", "Today", '<path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>'],
   ["paydays", "Paydays", '<path d="M4 6h16v12H4z M4 10h16 M8 15h3"/>'],
-  ["goals", "Goals", '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".8"/>'],
-  ["plan", "Plan", '<path d="M4 19V9 M10 19V5 M16 19v-7 M22 19H2"/>']
+  ["plan", "Plan", '<path d="M4 19V9 M10 19V5 M16 19v-7 M22 19H2"/>'],
+  ["more", "More", '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>']
 ];
+const MORE = ["more", "reports", "partner", "settings"]; // pages that live under the More tab
 const params = new URLSearchParams(location.search);
 const TODAY = /^\d{4}-\d{2}-\d{2}$/.test(params.get("today") || "") ? params.get("today") : E.todayStr();
 
 let db = load();
 let tab = (location.hash || "#today").slice(1);
-if (![...TABS.map(t => t[0]), "settings"].includes(tab)) tab = "today";
-const ui = { planMonth: null, showPast: false };
+const ui = { planMonth: null, showPast: false, planPane: "budget", reportMonth: null };
+if (tab === "goals") { tab = "plan"; ui.planPane = "goals"; }
+if (![...TABS.map(t => t[0]), ...MORE].includes(tab)) tab = "today";
 let S = null; // the plan, simulated month by month (the budget)
 let AV = null; // the part of the ledger the plan engine needs
 let R = {}; // real balances today, worked out from the ledger
@@ -45,6 +47,7 @@ function normalize(d) {
   }
   d.actual = Object.assign({ done: {} }, d.actual);
   d.snapshots = d.snapshots || {}; d.scenarios = d.scenarios || [];
+  Object.values(d.snapshots).forEach(L.deepFreeze); // a finished month is read-only
   d.version = 4;
   return d;
 }
@@ -89,11 +92,15 @@ function carNow() {
 }
 
 // ---------- navigation ----------
-function go(t) { tab = t; history.replaceState(null, "", "#" + t); render(); window.scrollTo({ top: 0 }); }
+function go(t) {
+  if (t === "goals") { ui.planPane = "goals"; t = "plan"; } else if (t === "plan") ui.planPane = "budget";
+  tab = t; history.replaceState(null, "", "#" + t); render(); window.scrollTo({ top: 0 });
+}
 function nav() {
-  const html = TABS.map(([id, label, icon]) => `<button class="${tab === id ? "active" : ""}" onclick="go('${id}')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg><span>${label}</span></button>`).join("");
+  const on = id => (tab === id || (id === "more" && MORE.includes(tab))) ? "active" : "";
+  const html = TABS.map(([id, label, icon]) => `<button class="${on(id)}" onclick="go('${id}')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg><span>${label}</span></button>`).join("");
   $("bottom").innerHTML = html;
-  $("nav").innerHTML = TABS.map(([id, label]) => `<button class="${tab === id ? "active" : ""}" onclick="go('${id}')">${label}</button>`).join("");
+  $("nav").innerHTML = TABS.map(([id, label]) => `<button class="${on(id)}" onclick="go('${id}')">${label}</button>`).join("");
 }
 function render() {
   $("todayTag").textContent = E.dateLabel(TODAY);
@@ -102,8 +109,9 @@ function render() {
   AV = L.actualView(T(), db.actual.done);
   S = E.simulate(P(), AV, { today: TODAY });
   R = L.balances(P(), T(), TODAY);
+  rollover();
   nav();
-  const views = { today: todayView, paydays: paydaysView, goals: goalsView, plan: planView, settings: settingsView };
+  const views = { today: todayView, paydays: paydaysView, plan: planPage, more: moreView, reports: reportsView, settings: settingsView };
   const banner = db.meta.example ? `<div class="panel lilac" style="margin-bottom:14px"><strong>You're looking at example numbers.</strong><div class="small" style="margin-top:4px">Bring in your own budget spreadsheet when you're ready — nothing is uploaded anywhere.</div><div class="actions"><button class="btn sm" onclick="$('fileSheet').click()">Import my spreadsheet</button><button class="btn ghost sm" onclick="go('settings')">Set it up by hand</button></div></div>` : "";
   $("view").innerHTML = banner + (views[tab] || todayView)();
 }
@@ -357,6 +365,54 @@ function moveForm() {
 }
 function saveMove(e) { e.preventDefault(); const f = e.target.elements; T().push({ id: uid(), kind: "transfer", from: "checking", to: f.bucket.value, amount: Number(f.amount.value), date: f.date.value, note: "" }); save("Moved — nice"); closeModal(); render(); }
 function delEntry(id) { if (!confirm("Delete this entry?")) return; db.ledger.txns = T().filter(x => x.id !== id); save("Deleted"); closeModal(); render(); }
+
+// ---------- MORE ----------
+function moreView() {
+  const row = (to, title, text) => `<button class="panel more-row" onclick="go('${to}')"><div><h3>${title}</h3><div class="muted">${text}</div></div><span aria-hidden="true">›</span></button>`;
+  return `<div class="section-head" style="margin-top:0"><div><h1>More</h1></div></div>
+  ${row("reports", "Reports", "Flip back through finished months and see them as they were.")}
+  ${row("settings", "Settings", "Accounts, paychecks, bills, import and backup.")}`;
+}
+
+// ---------- MONTHS & REPORTS ----------
+/** On the 1st of a new month, every finished month that has data is saved as a read-only snapshot. Balances carry over as they are. */
+function rollover() {
+  const todo = L.monthsToClose(T(), db.snapshots, E.ymOf(TODAY)); if (!todo.length) return;
+  for (const ym of todo) db.snapshots[ym] = L.snapshot(P(), T(), S, ym, TODAY);
+  save(todo.length === 1 ? E.monthLabel(todo[0], true) + " saved to Reports" : todo.length + " finished months saved to Reports");
+}
+function reportsView() {
+  const keys = Object.keys(db.snapshots).sort().reverse();
+  const head = `<div class="section-head" style="margin-top:0"><div><h1>Reports</h1><div class="muted">Every finished month, saved as it was. Nothing in here can be changed.</div></div><button class="btn ghost sm" onclick="go('more')">Back</button></div>`;
+  if (!keys.length) return head + `<div class="empty">No finished months yet. When a month ends, folio saves it here on the 1st.</div>`;
+  const ym = keys.includes(ui.reportMonth) ? ui.reportMonth : keys[0], i = keys.indexOf(ym);
+  return head + `<div class="month-nav"><button class="btn ghost sm" ${i >= keys.length - 1 ? "disabled" : ""} onclick="ui.reportMonth='${keys[i + 1]}';render()" aria-label="Older month">‹</button><strong>${E.monthLabel(ym, true)}</strong><button class="btn ghost sm" ${i <= 0 ? "disabled" : ""} onclick="ui.reportMonth='${keys[i - 1]}';render()" aria-label="Newer month">›</button></div>
+  ${snapshotDashboard(db.snapshots[ym])}`;
+}
+function snapshotDashboard(sn) {
+  const name = id => (sn.accounts.find(a => a.id === id) || { name: id }).name;
+  const spent = sn.actual.spent, allowance = sn.plan.spending;
+  const log = sn.txns.map((t, i) => ({ t, i })).filter(({ t }) => t.from === "checking" || (t.kind === "adjust" && t.to === "checking")).sort((a, b) => b.t.date.localeCompare(a.t.date) || b.i - a.i).map(({ t }) => t);
+  const line = t => { const what = t.kind === "transfer" ? "→ " + name(t.to) : t.kind === "adjust" ? "Correction" : t.note || "Spending"; return `<div class="log-line"><span class="d">${shortDate(t.date)}</span><span class="w">${esc(what)}</span><span class="a">${t.kind === "adjust" ? (t.amount >= 0 ? "+" : "−") + fmt(Math.abs(t.amount), true) : "−" + fmt(t.amount, true)}</span></div>`; };
+  const funds = sn.accounts.filter(a => a.kind !== "checking");
+  return `<div class="note">Read-only snapshot of ${E.monthLabel(sn.ym, true)}, saved ${E.dateLabel(sn.closedOn)}.</div>
+  <div class="hero" style="margin-top:14px">
+    <div class="panel deep"><div class="eyebrow">In the bank · ${esc(name("checking"))} · end of month</div><div class="big">${fmt(sn.closing.checking)}</div>
+      <div class="muted">${allowance == null ? "This month was outside the plan." : `Budget: spent <strong style="color:#fff">${fmt(spent, true)}</strong> of ${fmt(allowance)} spending money`}</div>
+      <div class="spend-log" role="list" aria-label="Spending log">${log.length ? log.map(line).join("") : '<div class="log-empty">Nothing logged this month.</div>'}</div></div>
+    <div class="panel"><div class="eyebrow">Paydays</div>${sn.paydays.length ? sn.paydays.map(p => `<div class="line"><span class="l small">${E.dateLabel(p.date)} · ${esc(p.label)}</span><strong class="r">${p.received == null ? "not received" : fmt(p.received)}</strong></div>`).join("") : '<div class="muted" style="margin-top:8px">No paydays this month.</div>'}</div>
+  </div>
+  <div class="section-head"><h2>Your funds</h2></div>
+  <div class="grid3 funds">${funds.map(a => `<div class="panel"><div class="eyebrow">${esc(a.kind === "hysa" ? "Emergency fund" : a.name)}</div><div class="number">${fmt(sn.closing[a.id])}</div>
+    <div class="muted small"><span class="pill real">In the bank</span> opened the month with ${fmt(sn.opening[a.id])}</div>
+    <div class="muted small" style="margin-top:4px"><span class="pill budget">Budget</span> ${fmt(sn.plan.end[a.id])} by month end</div></div>`).join("")}</div>`;
+}
+
+// ---------- PLAN page: the budget, with Goals folded in ----------
+function planPage() {
+  const seg = `<div class="seg" role="radiogroup" aria-label="Show" style="margin-bottom:16px"><button class="${ui.planPane === "budget" ? "on" : ""}" onclick="ui.planPane='budget';render()">Budget</button><button class="${ui.planPane === "goals" ? "on" : ""}" onclick="ui.planPane='goals';render()">Goals</button></div>`;
+  return seg + (ui.planPane === "goals" ? goalsView() : planView());
+}
 
 // ---------- GOALS ----------
 function goalsView() {

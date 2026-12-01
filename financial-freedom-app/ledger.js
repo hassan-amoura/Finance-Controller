@@ -105,7 +105,35 @@
     return out.filter(t => t.amount !== 0);
   }
 
-  const api = { accounts, openDate, balances, inMonth, spentIn, actualView, paydayLines, incomeOf, sentOf, fromV3, PASS_THROUGH, r2 };
+  // ---------- months & snapshots ----------
+  const deepFreeze = o => { if (o && typeof o === "object" && !Object.isFrozen(o)) { Object.freeze(o); Object.values(o).forEach(deepFreeze); } return o; };
+  /** Finished calendar months (before today's) that have data but no snapshot yet, oldest first. */
+  function monthsToClose(txns, snapshots, todayYm) {
+    if (!txns || !txns.length) return [];
+    const first = txns.map(t => E.ymOf(t.date)).sort()[0], out = [];
+    for (let ym = first; ym < todayYm; ym = E.addMonths(ym, 1)) if (!(snapshots || {})[ym]) out.push(ym);
+    return out;
+  }
+  /** A finished month, frozen: where every account stood (and what the budget said), as it was. It never changes afterwards. */
+  function snapshot(plan, txns, sim, ym, closedOn) {
+    const end = E.monthEnd(ym), prevEnd = E.monthEnd(E.addMonths(ym, -1));
+    const row = sim.rows.find(r => r.ym === ym), mine = inMonth(txns, ym);
+    const funds = accounts(plan).filter(a => a.kind !== "card" && a.kind !== "checking");
+    const planEnd = {};
+    for (const a of funds) planEnd[a.id] = r2(E.balanceAsOf(sim, a.id, end, a.opening));
+    const sum = f => r2(mine.filter(f).reduce((t, x) => t + num(x.amount), 0));
+    return deepFreeze(JSON.parse(JSON.stringify({
+      ym, closedOn,
+      accounts: accounts(plan).filter(a => a.kind !== "card").map(a => ({ id: a.id, kind: a.kind, name: a.name })),
+      opening: balances(plan, txns, prevEnd), closing: balances(plan, txns, end),
+      plan: { spending: row ? r2(row.spending) : null, end: planEnd },
+      actual: { spent: spentIn(txns, ym), income: sum(t => t.kind === "income"), sent: sum(t => t.kind === "transfer" && t.from === "emergency"), moved: sum(t => t.kind === "transfer" && t.from === "checking") },
+      paydays: sim.paydays.filter(p => E.ymOf(p.date) === ym).map(p => { const i = incomeOf(txns, p.id); return { id: p.id, date: p.date, label: p.label, planned: r2(p.amount), received: i ? r2(num(i.amount)) : null }; }),
+      txns: mine
+    })));
+  }
+
+  const api = { deepFreeze, monthsToClose, snapshot, accounts, openDate, balances, inMonth, spentIn, actualView, paydayLines, incomeOf, sentOf, fromV3, PASS_THROUGH, r2 };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.FolioLedger = api;
 })(this);

@@ -73,3 +73,26 @@ def imported(page: Page, app_url):
     page.get_by_role("button", name="Use this plan").click()
     expect(page.locator(".big").first).to_be_visible()
     return page
+
+
+def log_spending(page: Page, amount: str, note: str = "", date: str | None = None):
+    """Log spending from the checking box on Today."""
+    page.get_by_role("button", name="+ Log spending").first.click()
+    modal = page.locator("#modal")
+    modal.get_by_label("Amount").fill(amount)
+    if date:
+        modal.get_by_label("Date").fill(date)
+    modal.get_by_label("What was it? (optional)").fill(note)
+    modal.get_by_role("button", name="Save").click()
+
+
+def stored(page: Page) -> dict:
+    """The saved database, straight from localStorage."""
+    import json
+    return json.loads(page.evaluate("localStorage.getItem('folio-v4')"))
+
+
+def at_date(page: Page, app_url, today: str):
+    """Reopen the app as if it were `today` (the saved data stays)."""
+    page.goto(f"{app_url}index.html?today={today}")
+    expect(page.locator(".logo")).to_have_text("folio.")

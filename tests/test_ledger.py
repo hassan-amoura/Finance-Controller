@@ -90,3 +90,19 @@ def test_the_v3_migration_reproduces_every_old_balance(imported: Page):
     expect(imported.locator(".big").first).to_have_text(f"${got['checking']:,.0f}")
     assert imported.evaluate("localStorage.getItem('folio-v3') !== null"), "the old copy must be left alone"
     assert imported.evaluate("JSON.parse(localStorage.getItem('folio-v4')).ledger.txns.length") > 5
+
+
+def test_a_snapshot_is_frozen_and_chains_closing_to_opening(page: Page, app_url):
+    got = run(page, app_url, """
+      const L = FolioLedger, E = FolioEngine;
+      const t = [{ id: 'a', date: '2026-12-02', kind: 'income', from: null, to: 'emergency', amount: 1000, payday: 'p' },
+                 { id: 'b', date: '2026-12-03', kind: 'transfer', from: 'emergency', to: 'checking', amount: 400, payday: 'p', key: 'checking' },
+                 { id: 'c', date: '2026-12-04', kind: 'spend', from: 'checking', to: null, amount: 25, note: 'x' },
+                 { id: 'd', date: '2027-01-02', kind: 'spend', from: 'checking', to: null, amount: 10, note: 'y' }];
+      const sim = E.simulate(plan, L.actualView(t, {}), { today: '2027-02-03' });
+      const dec = L.snapshot(plan, t, sim, '2026-12', '2027-01-05'), jan = L.snapshot(plan, t, sim, '2027-01', '2027-02-03');
+      return { frozen: Object.isFrozen(dec) && Object.isFrozen(dec.txns[0]), decClosing: dec.closing.checking, janOpening: jan.opening.checking, janClosing: jan.closing.checking,
+               hysa: dec.closing.emergency, spent: [dec.actual.spent, jan.actual.spent], toClose: L.monthsToClose(t, { '2026-12': dec }, '2027-03') };
+    """)
+    assert got == {"frozen": True, "decClosing": 875, "janOpening": 875, "janClosing": 865, "hysa": 3900,
+                   "spent": [25, 10], "toClose": ["2027-01", "2027-02"]}
