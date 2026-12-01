@@ -23,4 +23,4 @@ def test_backup_and_restore(imported: Page, tmp_path):
     expect(page.get_by_role("button", name="Restore a folio backup")).to_be_visible()
 
     page.set_input_files("#fileBackup", backup)
-    expect(page.locator(".big").first).to_have_text("$1,375")  # 1,450 - the 75 logged before the backup
+    expect(page.locator(".big").first).to_have_text("$425")  # 500 - the 75 logged before the backup

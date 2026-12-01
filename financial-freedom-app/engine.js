@@ -83,7 +83,7 @@
     const order = (plan.overspendOrder && plan.overspendOrder.length ? plan.overspendOrder : ["toys", "travel", "emergency", "future", "invest"]).slice();
     if (!order.includes("emergency")) order.push("emergency");
     const spendTotals = {};
-    for (const sp of actual.spends || []) { const m = budgetMonthOf(sp.date); spendTotals[m] = (spendTotals[m] || 0) + num(sp.amount); }
+    for (const sp of actual.spends || []) { const m = ymOf(sp.date); spendTotals[m] = (spendTotals[m] || 0) + num(sp.amount); }
     let carry = 0;
 
     for (const ym of months) {
@@ -199,11 +199,11 @@
       }
 
       // money moved from checking into a bucket (actual)
-      for (const mv of moves.filter(m => budgetMonthOf(m.date) === ym)) {
+      for (const mv of moves.filter(m => ymOf(m.date) === ym)) {
         if (bal.hasOwnProperty(mv.bucket)) { bal[mv.bucket] += num(mv.amount); events.push({ date: mv.date, fund: mv.bucket, amount: num(mv.amount) }); }
       }
       // corrections to a fund's real balance
-      for (const ad of (actual.adjust || []).filter(a => budgetMonthOf(a.date) === ym)) {
+      for (const ad of (actual.adjust || []).filter(a => ymOf(a.date) === ym)) {
         if (bal.hasOwnProperty(ad.fund)) { bal[ad.fund] += num(ad.amount); events.push({ date: ad.date, fund: ad.fund, amount: num(ad.amount) }); }
       }
       // withdrawals / purchases from funds

@@ -1,7 +1,7 @@
 /* Folio app — UI. Data lives only in this browser (localStorage). */
 "use strict";
-const E = window.FolioEngine, I = window.FolioImporter;
-const KEY = "folio-v3";
+const E = window.FolioEngine, L = window.FolioLedger, I = window.FolioImporter;
+const KEY = "folio-v4", OLD_KEY = "folio-v3";
 const TABS = [
   ["today", "Today", '<path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>'],
   ["paydays", "Paydays", '<path d="M4 6h16v12H4z M4 10h16 M8 15h3"/>'],
@@ -16,16 +16,22 @@ let db = load();
 let tab = (location.hash || "#today").slice(1);
 if (![...TABS.map(t => t[0]), "settings"].includes(tab)) tab = "today";
 const ui = { planMonth: null, spendMonth: null, showPast: false };
-let S = null; // current simulation
+let S = null; // the plan, simulated month by month (the budget)
+let AV = null; // the part of the ledger the plan engine needs
+let R = {}; // real balances today, worked out from the ledger
 
 // ---------- storage ----------
 function load() {
-  try { const raw = localStorage.getItem(KEY); if (!raw) return null; const d = JSON.parse(raw); return normalize(d); }
-  catch (e) { console.warn(e); return null; }
+  try {
+    let raw = localStorage.getItem(KEY);
+    if (raw) return normalize(JSON.parse(raw));
+    raw = localStorage.getItem(OLD_KEY); // an older folio: bring it over and leave the old copy where it is
+    if (raw) { const d = normalize(JSON.parse(raw)); if (d) localStorage.setItem(KEY, JSON.stringify(d)); return d; }
+    return null;
+  } catch (e) { console.warn(e); return null; }
 }
 function normalize(d) {
   if (!d || !d.plan) return null;
-  d.actual = Object.assign({ spends: [], moves: [], purchases: [], done: {}, adjust: [] }, d.actual || {});
   d.meta = d.meta || {};
   const base = I.blankPlan(d.plan.startMonth);
   for (const k of Object.keys(base)) if (d.plan[k] == null) d.plan[k] = base[k];
@@ -33,13 +39,21 @@ function normalize(d) {
   (d.plan.buckets || []).forEach(b => { b.overrides = b.overrides || {}; });
   d.plan.emergency.overrides = d.plan.emergency.overrides || {};
   d.plan.invest.overrides = d.plan.invest.overrides || {};
+  if (!d.ledger) { // a v3 database, where paydays "just happened" on their date: turn that history into ledger transactions
+    const old = Object.assign({ spends: [], moves: [], purchases: [], done: {}, adjust: [] }, d.actual || {});
+    d.ledger = { txns: L.fromV3({ plan: d.plan, actual: old }, E.simulate(d.plan, old, { today: TODAY }), TODAY) };
+    d.actual = { done: old.done };
+  }
+  d.actual = Object.assign({ done: {} }, d.actual);
+  d.snapshots = d.snapshots || {}; d.scenarios = d.scenarios || [];
+  d.version = 4;
   return d;
 }
 function save(msg) {
   try { localStorage.setItem(KEY, JSON.stringify(db)); if (msg) toast(msg); }
   catch (e) { alert("Couldn't save on this device: " + e.message); }
 }
-function newDb(plan, example) { return { version: 3, plan, actual: { spends: [], moves: [], purchases: [], done: {} }, meta: { created: TODAY, example: !!example } }; }
+function newDb(plan, example) { return { version: 4, plan, actual: { done: {} }, ledger: { txns: [] }, snapshots: {}, scenarios: [], meta: { created: TODAY, example: !!example } }; }
 
 // ---------- helpers ----------
 const $ = id => document.getElementById(id);
@@ -53,7 +67,7 @@ function modal(title, html) { $("modal").innerHTML = `<div class="modal-head"><h
 function closeModal() { $("back").classList.remove("show"); }
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
 
-const P = () => db.plan, A = () => db.actual;
+const P = () => db.plan, A = () => AV, T = () => db.ledger.txns;
 function funds() {
   const p = P(), a = p.accounts;
   return [
@@ -63,11 +77,12 @@ function funds() {
   ];
 }
 const fundName = id => (funds().find(f => f.id === id) || { name: id }).name;
-const nowBal = f => E.balanceAsOf(S, f.id, TODAY, Number(f.start) || 0);
-const budgetMonthNow = () => E.budgetMonthOf(TODAY);
+const nowBal = f => R[f.id] || 0; // what's really in the account
+const planBal = f => E.balanceAsOf(S, f.id, TODAY, Number(f.start) || 0); // what the budget says it should be
+const budgetMonthNow = () => E.ymOf(TODAY); // months are calendar months
 const rowFor = ym => S.rows.find(r => r.ym === ym);
-function spentIn(ym) { return A().spends.filter(s => E.budgetMonthOf(s.date) === ym).reduce((t, s) => t + Number(s.amount), 0); }
-function movedIn(ym) { return A().moves.filter(s => E.budgetMonthOf(s.date) === ym).reduce((t, s) => t + Number(s.amount), 0); }
+function spentIn(ym) { return L.spentIn(T(), ym); }
+function movedIn(ym) { return L.inMonth(T(), ym).filter(t => t.kind === "transfer" && t.from === "checking").reduce((s, t) => s + Number(t.amount), 0); }
 function carNow() {
   const ym = E.ymOf(TODAY);
   if (ym < P().startMonth) return Number(P().car.balance) || 0;
@@ -75,9 +90,9 @@ function carNow() {
   return r.car + r.bonuses.filter(b => b.date > TODAY).reduce((t, b) => t + b.toCar, 0);
 }
 function projectedChecking() {
-  const now = E.checking(P(), A(), S, TODAY), use = Number(P().checking.expectedUse) || 0;
+  const now = R.checking, use = Number(P().checking.expectedUse) || 0;
   let v = now;
-  for (const p of S.paydays) if (p.kind === "pay" && p.date > TODAY) v += p.t.checking;
+  for (const p of S.paydays) if (p.kind === "pay" && (p.date > TODAY || (p.date >= L.openDate(P(), "checking") && !L.incomeOf(T(), p.id)))) v += p.t.checking;
   for (const r of S.rows) {
     if (r.ym < budgetMonthNow()) continue;
     const planned = r.spending * use;
@@ -97,7 +112,9 @@ function render() {
   $("todayTag").textContent = E.dateLabel(TODAY);
   if (!db) { $("nav").style.display = "none"; $("bottom").style.display = "none"; $("settingsBtn").style.display = "none"; $("view").innerHTML = welcomeView(); return; }
   $("nav").style.display = ""; $("bottom").style.display = ""; $("settingsBtn").style.display = "";
-  S = E.simulate(P(), A(), { today: TODAY });
+  AV = L.actualView(T(), db.actual.done);
+  S = E.simulate(P(), AV, { today: TODAY });
+  R = L.balances(P(), T(), TODAY);
   nav();
   const views = { today: todayView, paydays: paydaysView, spend: spendView, goals: goalsView, plan: planView, settings: settingsView };
   const banner = db.meta.example ? `<div class="panel lilac" style="margin-bottom:14px"><strong>You're looking at example numbers.</strong><div class="small" style="margin-top:4px">Bring in your own budget spreadsheet when you're ready — nothing is uploaded anywhere.</div><div class="actions"><button class="btn sm" onclick="$('fileSheet').click()">Import my spreadsheet</button><button class="btn ghost sm" onclick="go('settings')">Set it up by hand</button></div></div>` : "";
@@ -131,15 +148,15 @@ function startExample() {
 
 // ---------- TODAY ----------
 function todayView() {
-  const ym = budgetMonthNow(), r = rowFor(ym), chk = E.checking(P(), A(), S, TODAY);
+  const ym = budgetMonthNow(), r = rowFor(ym), chk = R.checking;
   const planned = r ? r.spending : 0, spent = spentIn(ym), left = planned - spent;
   const next = S.paydays.find(p => p.date >= TODAY && !A().done[p.id]) || S.paydays.find(p => p.date >= TODAY);
   const overdue = S.paydays.filter(p => p.date < TODAY && !A().done[p.id] && p.date >= (P().checking.asOf || "")).length;
   const f = funds();
   const car = carNow(), nextBonus = (P().bonus.payouts || []).filter(b => b.date >= TODAY).sort((a, b) => a.date.localeCompare(b.date))[0];
   return `<div class="hero">
-    <div class="panel deep"><div class="eyebrow">${esc(P().accounts.checking)} · now</div><button class="big tap" onclick="checkingForm()" title="Tap to enter your real balance">${fmt(chk)}</button>
-      <div class="muted">${r ? `Spending money for ${E.monthLabel(ym, true)}: <strong style="color:#fff">${fmt(left)}</strong> left of ${cell(`ui.scope='one';setCell('spending','spending','${ym}',this.value)`, planned, { label: "this month's spending money", ov: !!r.spendFixed })}` : "Outside your plan's months — extend it in Settings."}</div>
+    <div class="panel deep"><div class="eyebrow">In the bank · ${esc(P().accounts.checking)}</div><button class="big tap" onclick="checkingForm()" title="Tap to enter your real balance">${fmt(chk)}</button>
+      <div class="muted">${r ? `Spending-money budget for ${E.monthLabel(ym, true)}: <strong style="color:#fff">${fmt(left)}</strong> left of ${cell(`ui.scope='one';setCell('spending','spending','${ym}',this.value)`, planned, { label: "this month's spending money", ov: !!r.spendFixed })}` : "Outside your plan's months — extend it in Settings."}</div>
       ${r && r.over > 0.5 ? `<div class="note warnnote" style="margin-top:10px">${fmt(r.over, true)} over this month. ${r.catchUp > 0.5 ? `On the 15th, ${overspendText(r.cuts)} and that tops checking back up.` : "Next month's 15th paycheck will make it up from savings."}</div>` : ""}
       ${r ? `<div class="progress"><div style="width:${clamp(planned ? spent / planned * 100 : 0, 0, 100)}%"></div></div>` : ""}
       <div class="actions"><button class="btn alt" onclick="spendForm()">+ Log spending</button><button class="btn ghost" onclick="moveForm()">Move leftover to a bucket</button></div></div>
@@ -158,7 +175,8 @@ function todayView() {
 function fundMini(f) {
   const now = nowBal(f), target = Number(f.cap) > 0 ? Number(f.cap) : Number(f.goal) > 0 ? Number(f.goal) : 0;
   return `<div class="panel"><div class="eyebrow">${esc(f.name)}</div><button class="number tap" onclick="fundForm('${f.id}')" title="Tap to enter the real balance">${fmt(now)}</button>
-    <div class="muted small">${target ? (f.cap ? "Cap " : "Goal ") + fmt(target) : "End of plan " + fmt(S.end[f.id])}</div>
+    <div class="muted small"><span class="pill real">In the bank</span> ${esc(f.acct)}</div>
+    <div class="muted small" style="margin-top:4px"><span class="pill budget">Budget</span> ${fmt(planBal(f))} by today${target ? " · " + (f.cap ? "cap " : "goal ") + fmt(target) : ""}</div>
     ${target ? `<div class="progress ${f.cap ? "purple" : ""}"><div style="width:${clamp(now / target * 100, 0, 100)}%"></div></div>` : ""}</div>`;
 }
 
@@ -240,7 +258,18 @@ function editTransfer(pid, key, raw) {
   db.meta.example = false;
   save(E.monthLabel(ym, true) + " rebalanced"); render();
 }
-function markDone(id, v) { if (v) A().done[id] = true; else delete A().done[id]; save(v ? "Marked done" : "Unmarked"); render(); }
+function receivePayday(p, amount) { T().push({ id: uid(), date: p.date, kind: "income", from: null, to: "emergency", amount: amount == null ? p.amount : amount, note: p.label, payday: p.id }); }
+function sendLine(p, l) { T().push({ id: uid(), date: p.date, kind: "transfer", from: "emergency", to: l.to, amount: l.amount, note: "", payday: p.id, key: l.key }); }
+function markDone(id, v) {
+  const p = S.paydays.find(x => x.id === id);
+  if (v && p) {
+    if (!L.incomeOf(T(), id)) receivePayday(p);
+    const sent = L.sentOf(T(), id);
+    for (const l of L.paydayLines(p)) if (!sent[l.key]) sendLine(p, l);
+    A().done[id] = true;
+  } else if (!v) { db.ledger.txns = T().filter(t => !(t.payday === id && t.kind === "transfer")); delete A().done[id]; }
+  save(v ? "Marked done" : "Unmarked"); render();
+}
 function paydaysView() {
   const upcoming = S.paydays.filter(p => p.date >= TODAY || !A().done[p.id]);
   const list = ui.showPast ? S.paydays : upcoming;
@@ -260,14 +289,14 @@ function spendView() {
   const months = S.months, ym = ui.spendMonth && months.includes(ui.spendMonth) ? ui.spendMonth : (months.includes(budgetMonthNow()) ? budgetMonthNow() : months[0]);
   ui.spendMonth = ym;
   const r = rowFor(ym), spent = spentIn(ym), moved = movedIn(ym), left = r.spending - spent - moved;
-  const items = [...A().spends.filter(s => E.budgetMonthOf(s.date) === ym).map(s => ({ ...s, type: "spend" })), ...A().moves.filter(s => E.budgetMonthOf(s.date) === ym).map(s => ({ ...s, type: "move" }))].sort((a, b) => b.date.localeCompare(a.date));
+  const items = L.inMonth(T(), ym).filter(t => t.from === "checking" && (t.kind === "spend" || t.kind === "transfer")).map(t => ({ ...t, type: t.kind === "transfer" ? "move" : "spend", bucket: t.to })).sort((a, b) => b.date.localeCompare(a.date));
   const i = months.indexOf(ym);
   return `<div class="section-head" style="margin-top:0"><div><h1>Spending</h1><div class="muted">Dates, fun, gifts, anything from checking. Bills on the card aren't tracked here.</div></div></div>
   <div class="month-nav"><button class="btn ghost sm" ${i <= 0 ? "disabled" : ""} onclick="ui.spendMonth='${months[i - 1]}';render()">‹</button><strong>${E.monthLabel(ym, true)}</strong><button class="btn ghost sm" ${i >= months.length - 1 ? "disabled" : ""} onclick="ui.spendMonth='${months[i + 1]}';render()">›</button></div>
   <div class="grid3" style="margin-top:14px">
     <div class="panel deep"><div class="eyebrow">Left to spend</div><div class="big ${left < 0 ? "negbig" : ""}" style="font-size:40px">${fmt(left)}</div><div class="muted">of ${fmt(r.spending)} planned</div><div class="progress"><div style="width:${clamp(r.spending ? (spent + moved) / r.spending * 100 : 0, 0, 100)}%"></div></div></div>
     <div class="panel"><div class="eyebrow">Spent</div><div class="number">${fmt(spent, true)}</div><div class="muted small">${moved ? fmt(moved) + " moved to buckets" : "Nothing moved to buckets yet"}</div></div>
-    <div class="panel"><div class="eyebrow">${esc(P().accounts.checking)}</div><button class="number tap" onclick="checkingForm()">${fmt(E.checking(P(), A(), S, TODAY))}</button><div class="muted small">Now · about ${fmt(projectedChecking())} by the end of the plan if you use ~${pct(P().checking.expectedUse)} of each month's money</div></div>
+    <div class="panel"><div class="eyebrow">${esc(P().accounts.checking)}</div><button class="number tap" onclick="checkingForm()">${fmt(R.checking)}</button><div class="muted small">In the bank now · about ${fmt(projectedChecking())} by the end of the plan if you use ~${pct(P().checking.expectedUse)} of each month's money</div></div>
   </div>
   ${r.over > 0.5 ? `<div class="note warnnote">You're ${fmt(r.over, true)} over for ${E.monthLabel(ym, true)}. ${r.catchUp > 0.5 ? `The 15th paycheck covers it: ${overspendText(r.cuts)}, and checking gets topped back up.` : "Next month's 15th paycheck will cover it from savings."} Change the order in Settings → When you overspend.</div>` : left > 0.5 && ym < budgetMonthNow() ? `<div class="note">${fmt(left, true)} wasn't spent — it's still in checking. Move it to a bucket if you like.</div>` : ""}
   <div class="actions"><button class="btn" onclick="spendForm()">+ Log spending</button><button class="btn alt" onclick="moveForm()">Move money to a bucket</button><button class="btn ghost" onclick="ui.planMonth='${ym}';go('plan')">Change this month's spending</button></div>
@@ -277,13 +306,13 @@ function spendView() {
 function spendForm() {
   modal("Log spending", `<form onsubmit="saveSpend(event)"><div class="form-grid"><label class="field">Amount<input name="amount" type="number" inputmode="decimal" step=".01" min=".01" required></label><label class="field">Date<input name="date" type="date" value="${TODAY}" required></label><label class="field full">What was it? (optional)<input name="note" placeholder="Date night, PS5 games, dog toys…"></label></div><div class="actions"><button class="btn full">Save</button></div></form>`);
 }
-function saveSpend(e) { e.preventDefault(); const f = e.target.elements; A().spends.push({ id: uid(), amount: Number(f.amount.value), date: f.date.value, note: f.note.value.trim() }); save("Spending logged"); closeModal(); render(); }
+function saveSpend(e) { e.preventDefault(); const f = e.target.elements; T().push({ id: uid(), kind: "spend", from: "checking", to: null, amount: Number(f.amount.value), date: f.date.value, note: f.note.value.trim() }); save("Spending logged"); closeModal(); render(); }
 function moveForm() {
   const opts = P().buckets.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("") + `<option value="emergency">Emergency fund</option><option value="invest">Investing</option>`;
   modal("Move money to a bucket", `<p class="muted">Didn't need all your spending money? Move some out of checking so it keeps working for you.</p><form onsubmit="saveMove(event)"><div class="form-grid"><label class="field">Amount<input name="amount" type="number" inputmode="decimal" step=".01" min=".01" required></label><label class="field">To<select name="bucket">${opts}</select></label><label class="field">Date<input name="date" type="date" value="${TODAY}" required></label></div><div class="actions"><button class="btn full">Move it</button></div></form>`);
 }
-function saveMove(e) { e.preventDefault(); const f = e.target.elements; A().moves.push({ id: uid(), amount: Number(f.amount.value), date: f.date.value, bucket: f.bucket.value }); save("Moved — nice"); closeModal(); render(); }
-function delEntry(type, id) { if (!confirm("Delete this entry?")) return; const k = type === "move" ? "moves" : "spends"; A()[k] = A()[k].filter(x => x.id !== id); save("Deleted"); render(); }
+function saveMove(e) { e.preventDefault(); const f = e.target.elements; T().push({ id: uid(), kind: "transfer", from: "checking", to: f.bucket.value, amount: Number(f.amount.value), date: f.date.value, note: "" }); save("Moved — nice"); closeModal(); render(); }
+function delEntry(type, id) { if (!confirm("Delete this entry?")) return; db.ledger.txns = T().filter(x => x.id !== id); save("Deleted"); render(); }
 
 // ---------- GOALS ----------
 function goalsView() {
@@ -322,8 +351,8 @@ function goalsView() {
 function purchaseForm(fund) {
   modal("Record a purchase", `<p class="muted">Bought something with money from ${esc(fundName(fund))}? Log it and the fund updates.</p><form onsubmit="savePurchase(event,'${fund}')"><div class="form-grid"><label class="field full">What did you buy?<input name="name" required placeholder="PS5, headphones, desk chair…"></label><label class="field">Amount<input name="amount" type="number" inputmode="decimal" step=".01" min=".01" required></label><label class="field">Date<input name="date" type="date" value="${TODAY}" required></label></div><div class="actions"><button class="btn full">Save purchase</button></div></form>`);
 }
-function savePurchase(e, fund) { e.preventDefault(); const f = e.target.elements; A().purchases.push({ id: uid(), bucket: fund, name: f.name.value.trim(), amount: Number(f.amount.value), date: f.date.value }); save("Purchase recorded"); closeModal(); render(); }
-function delPurchase(id) { if (!confirm("Delete this purchase?")) return; A().purchases = A().purchases.filter(x => x.id !== id); save("Deleted"); render(); }
+function savePurchase(e, fund) { e.preventDefault(); const f = e.target.elements; T().push({ id: uid(), kind: "spend", from: fund, to: null, amount: Number(f.amount.value), date: f.date.value, note: f.name.value.trim() }); save("Purchase recorded"); closeModal(); render(); }
+function delPurchase(id) { if (!confirm("Delete this purchase?")) return; db.ledger.txns = T().filter(x => x.id !== id); save("Deleted"); render(); }
 function withdrawalForm(id, fund) {
   const w = P().withdrawals.find(x => x.id === id) || { name: "", amount: "", date: E.addMonths(TODAY.slice(0, 7), 1) + "-15", bucket: fund };
   const opts = funds().map(f => `<option value="${esc(f.id)}" ${f.id === w.bucket ? "selected" : ""}>${esc(f.name)}</option>`).join("");
@@ -437,22 +466,26 @@ function setPay(date, raw) {
 
 // ---------- quick edits from the dashboard ----------
 function checkingForm() {
-  modal("What's in checking right now?", `<p class="muted">Type the real balance from your bank. folio lines up with it and keeps counting from here.</p><form onsubmit="saveChecking(event)"><label class="field">${esc(P().accounts.checking)}<input name="v" type="number" inputmode="decimal" step=".01" required value="${E.checking(P(), A(), S, TODAY).toFixed(2)}"></label><div class="actions"><button class="btn full">Update</button></div></form>`);
+  modal("What's in checking right now?", `<p class="muted">Type the real balance from your bank. folio lines up with it and keeps counting from here.</p><form onsubmit="saveChecking(event)"><label class="field">${esc(P().accounts.checking)}<input name="v" type="number" inputmode="decimal" step=".01" required value="${R.checking.toFixed(2)}"></label><div class="actions"><button class="btn full">Update</button></div></form>`);
 }
-function saveChecking(e) { e.preventDefault(); P().checking.start = Number(e.target.elements.v.value); P().checking.asOf = TODAY; P().checking.after = true; save("Checking updated"); closeModal(); render(); }
+function adjustTo(id, value) { // a correction is a transaction too, so the ledger still adds up
+  const delta = Math.round((value - (R[id] || 0)) * 100) / 100;
+  if (Math.abs(delta) >= 0.01) T().push({ id: uid(), date: TODAY, kind: "adjust", from: null, to: id, amount: delta, note: "Balance correction" });
+}
+function saveChecking(e) { e.preventDefault(); adjustTo("checking", Number(e.target.elements.v.value)); save("Checking updated"); closeModal(); render(); }
 function fundForm(id) {
   const f = funds().find(x => x.id === id); if (!f) return;
   const now = nowBal(f);
   modal(esc(f.name), `<p class="muted">Is the real balance in ${esc(f.acct)} different? Type it and every projection updates from here.</p><form onsubmit="saveFund(event,'${id}')"><label class="field">Real balance today<input name="v" type="number" inputmode="decimal" step=".01" required value="${now.toFixed(2)}"></label>
     <div class="actions"><button class="btn">Update balance</button><button type="button" class="btn ghost" onclick="closeModal();purchaseForm('${id}')">Record a purchase instead</button></div></form>
-    ${(A().adjust || []).filter(a => a.fund === id).length ? `<p class="muted small" style="margin-top:12px">Past corrections: ${(A().adjust || []).filter(a => a.fund === id).map(a => E.dateLabel(a.date) + " " + (a.amount >= 0 ? "+" : "") + fmt(a.amount)).join(", ")} <button class="link" onclick="clearAdjust('${id}')">Undo all</button></p>` : ""}`);
+    ${corrections(id).length ? `<p class="muted small" style="margin-top:12px">Past corrections: ${corrections(id).map(a => E.dateLabel(a.date) + " " + (a.amount >= 0 ? "+" : "") + fmt(a.amount)).join(", ")} <button class="link" onclick="clearAdjust('${id}')">Undo all</button></p>` : ""}`);
 }
 function saveFund(e, id) {
-  e.preventDefault(); const f = funds().find(x => x.id === id), delta = Number(e.target.elements.v.value) - nowBal(f);
-  if (Math.abs(delta) >= 0.01) { A().adjust = A().adjust || []; A().adjust.push({ id: uid(), date: TODAY, fund: id, amount: Math.round(delta * 100) / 100 }); }
+  e.preventDefault(); adjustTo(id, Number(e.target.elements.v.value));
   save("Balance updated"); closeModal(); render();
 }
-function clearAdjust(id) { A().adjust = (A().adjust || []).filter(a => a.fund !== id); save("Corrections removed"); closeModal(); render(); }
+const corrections = id => T().filter(t => t.kind === "adjust" && t.to === id);
+function clearAdjust(id) { db.ledger.txns = T().filter(t => !(t.kind === "adjust" && t.to === id)); save("Corrections removed"); closeModal(); render(); }
 
 // ---------- SETTINGS ----------
 const getPath = (o, path) => path.split(".").reduce((x, k) => (x == null ? x : x[k]), o);
@@ -516,18 +549,18 @@ function settingsView() {
 
 // ---------- import / export ----------
 function download(name, content, type) { const url = URL.createObjectURL(new Blob([content], { type })), a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1500); }
-function exportBackup() { download("folio-backup-" + TODAY + ".json", JSON.stringify({ format: "folio-v3", exported: TODAY, db }, null, 2), "application/json"); toast("Backup downloaded"); }
+function exportBackup() { download("folio-backup-" + TODAY + ".json", JSON.stringify({ format: "folio-v4", exported: TODAY, db }, null, 2), "application/json"); toast("Backup downloaded"); }
 function exportPlanCSV() {
   const head = ["Month", "Paychecks", "Bills", "Emergency", ...P().buckets.map(b => b.name), "Investing", "Spending", "Emergency balance", "Car left"];
   const lines = S.rows.map(r => [r.ym, r.income, r.bills, r.emergency, ...P().buckets.map(b => r.contrib[b.id] || 0), r.invest, r.spending, r.end.emergency, r.car].map((v, i) => (i ? Math.round(v) : v)));
   download("folio-plan.csv", [head, ...lines].map(r => r.map(x => '"' + String(x).replace(/"/g, '""') + '"').join(",")).join("\n"), "text/csv");
 }
-function eraseAll() { if (!confirm("Erase all folio data on this device? This can't be undone.")) return; localStorage.removeItem(KEY); db = null; render(); }
+function eraseAll() { if (!confirm("Erase all folio data on this device? This can't be undone.")) return; localStorage.removeItem(KEY); localStorage.removeItem(OLD_KEY); db = null; render(); }
 async function onBackupFile(e) {
   const file = e.target.files[0]; e.target.value = ""; if (!file) return;
   try {
     const j = JSON.parse(await file.text());
-    if (j.format !== "folio-v3" || !j.db) throw Error("This isn't a folio backup.");
+    if (!["folio-v3", "folio-v4"].includes(j.format) || !j.db) throw Error("This isn't a folio backup.");
     if (db && !confirm("Replace everything on this device with this backup?")) return;
     db = normalize(j.db); save("Backup restored"); go("today");
   } catch (err) { alert("Couldn't restore: " + err.message); }
@@ -552,7 +585,7 @@ async function onSheetFile(e) {
     else { const X = await loadXLSX(); res = I.fromWorkbook(X, X.read(await file.arrayBuffer(), { type: "array", cellFormula: true, sheetStubs: true }), base); }
     if (!res.found.length) throw Error("Nothing recognisable was found. Use the .xlsx download of your budget Sheet, or a .csv of its Inputs tab.");
     pendingImport = res.plan;
-    const sim = E.simulate(res.plan, db ? db.actual : {}, { today: TODAY }), r0 = sim.rows.find(r => r.ym >= E.budgetMonthOf(TODAY)) || sim.rows[0];
+    const sim = E.simulate(res.plan, db ? AV : {}, { today: TODAY }), r0 = sim.rows.find(r => r.ym >= E.ymOf(TODAY)) || sim.rows[0];
     modal("Review your import", `<p class="muted">Found in <strong>${esc(file.name)}</strong>:</p><div>${res.found.map(f => `<span class="pill" style="margin:0 6px 6px 0">${esc(f)}</span>`).join("")}</div>
       ${(res.warnings || []).map(w => `<div class="note warnnote" role="alert">${esc(w)}</div>`).join("")}
       <div class="panel" style="margin-top:12px;background:var(--soft);box-shadow:none">

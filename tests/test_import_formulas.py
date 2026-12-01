@@ -26,7 +26,7 @@ def test_formulas_without_a_saved_value_are_flagged_not_imported_as_zero(page: P
     expect(review.get_by_role("alert")).to_contain_text("2 formula cells have no saved value")
     review.get_by_role("button", name="Use this plan").click()
 
-    db = json.loads(page.evaluate("localStorage.getItem('folio-v3')"))
+    db = json.loads(page.evaluate("localStorage.getItem('folio-v4')"))
     schedule = (db.get("db") or db)["plan"]["pay"]["schedule"]
     assert [p["amount"] for p in schedule] == [3100]  # the typed paycheck, and no fake $0 for the formula one
 

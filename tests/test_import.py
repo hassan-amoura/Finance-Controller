@@ -22,12 +22,12 @@ def test_import_shows_review_before_applying(page: Page, app_url):
 
     # nothing saved until you confirm
     review.get_by_role("button", name="Cancel").click()
-    assert page.evaluate("localStorage.getItem('folio-v3')") is None
+    assert page.evaluate("localStorage.getItem('folio-v4')") is None
 
 
 def test_today_after_import(imported: Page):
     page = imported
-    expect(page.locator(".big").first).to_have_text("$1,450")  # $500 in checking + $950 from the Nov 30 paycheck
+    expect(page.locator(".big").first).to_have_text("$500")  # the balance you typed; the Nov 30 paycheck counts once you mark it received
     expect(page.get_by_text("$1,900 left of")).to_be_visible()
     expect(page.locator(".panel", has_text="Next payday")).to_contain_text("Tue, Dec 15")
 
@@ -61,3 +61,7 @@ def test_payday_transfers_match_the_sheet(imported: Page):
     page.get_by_role("button", name="Show all").click()
     expect(nov30.get_by_label("Transfers done")).to_be_checked()  # ...but are still there
     expect(nov30.get_by_text("Done", exact=True)).to_be_visible()
+
+    # marking it done moved the money: $950 into checking on top of the $500 that was already there
+    nav(page, "Today")
+    expect(page.locator(".big").first).to_have_text("$1,450")

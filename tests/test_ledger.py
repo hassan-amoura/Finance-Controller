@@ -1,5 +1,5 @@
 """The ledger (real money) is pure maths, so these tests call it directly in the page: no clicking needed."""
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
 from conftest import open_app
 
@@ -68,17 +68,25 @@ def test_the_v3_migration_reproduces_every_old_balance(imported: Page):
     """An existing v3 database (paydays 'just happen' on their date) must show the same money after migrating."""
     got = imported.evaluate("""() => {
       const TODAY = '2026-12-10', E = FolioEngine, L = FolioLedger;
-      const db = JSON.parse(localStorage.getItem('folio-v3'));
-      db.actual.spends.push({ id: 's1', date: '2026-12-03', amount: 62.4, note: 'Groceries' });
-      db.actual.moves.push({ id: 'm1', date: '2026-12-04', amount: 80, bucket: 'travel' });
-      db.actual.purchases.push({ id: 'p1', date: '2026-12-05', amount: 120, bucket: 'toys', name: 'Headphones' });
-      db.actual.adjust = [{ id: 'j1', date: '2026-12-06', fund: 'emergency', amount: -45 }];
-      const sim = E.simulate(db.plan, db.actual, { today: TODAY });
-      const txns = L.fromV3(db, sim, TODAY), real = L.balances(db.plan, txns, TODAY);
-      const old = { checking: E.checking(db.plan, db.actual, sim, TODAY), emergency: E.balanceAsOf(sim, 'emergency', TODAY, db.plan.emergency.start), invest: E.balanceAsOf(sim, 'invest', TODAY, db.plan.invest.start) };
-      for (const b of db.plan.buckets) old[b.id] = E.balanceAsOf(sim, b.id, TODAY, b.start);
+      const plan = JSON.parse(localStorage.getItem('folio-v4')).plan;
+      const actual = { spends: [{ id: 's1', date: '2026-12-03', amount: 62.4, note: 'Groceries' }],
+        moves: [{ id: 'm1', date: '2026-12-04', amount: 80, bucket: 'travel' }],
+        purchases: [{ id: 'p1', date: '2026-12-05', amount: 120, bucket: 'toys', name: 'Headphones' }],
+        adjust: [{ id: 'j1', date: '2026-12-06', fund: 'emergency', amount: -45 }], done: {} };
+      const sim = E.simulate(plan, actual, { today: TODAY });
+      const txns = L.fromV3({ plan, actual }, sim, TODAY), real = L.balances(plan, txns, TODAY);
+      const old = { checking: E.checking(plan, actual, sim, TODAY), emergency: E.balanceAsOf(sim, 'emergency', TODAY, plan.emergency.start), invest: E.balanceAsOf(sim, 'invest', TODAY, plan.invest.start) };
+      for (const b of plan.buckets) old[b.id] = E.balanceAsOf(sim, b.id, TODAY, b.start);
       const diff = {}; for (const k in old) if (Math.abs(old[k] - real[k]) > 0.01) diff[k] = [old[k], real[k]];
-      return { diff, checking: real.checking, funds: Object.keys(old).length };
+      // and let the app itself migrate it: an old folio-v3 key, no folio-v4 yet
+      localStorage.setItem('folio-v3', JSON.stringify({ version: 3, plan, actual, meta: {} }));
+      localStorage.removeItem('folio-v4');
+      return { diff, checking: old.checking, funds: Object.keys(old).length };
     }""")
     assert got["diff"] == {}, got
     assert got["funds"] >= 6
+
+    imported.reload()
+    expect(imported.locator(".big").first).to_have_text(f"${got['checking']:,.0f}")
+    assert imported.evaluate("localStorage.getItem('folio-v3') !== null"), "the old copy must be left alone"
+    assert imported.evaluate("JSON.parse(localStorage.getItem('folio-v4')).ledger.txns.length") > 5
