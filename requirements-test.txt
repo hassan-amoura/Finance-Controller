@@ -1,0 +1,6 @@
+# Python 3.12+
+playwright>=1.59,<1.66
+pytest-playwright
+pytest-xdist
+pytest-rerunfailures
+openpyxl  # only for tests/fixtures/make_sample_budget.py
