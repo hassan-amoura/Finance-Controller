@@ -106,3 +106,18 @@ def test_a_snapshot_is_frozen_and_chains_closing_to_opening(page: Page, app_url)
     """)
     assert got == {"frozen": True, "decClosing": 875, "janOpening": 875, "janClosing": 865, "hysa": 3900,
                    "spent": [25, 10], "toClose": ["2027-01", "2027-02"]}
+
+
+def test_a_forecast_with_a_what_if_differs_only_by_what_you_placed(page: Page, app_url):
+    got = run(page, app_url, """
+      const L = FolioLedger, E = FolioEngine;
+      const sim = E.simulate(plan, L.actualView([], {}), { today: '2026-12-10' });
+      const ev = [{ date: '2026-12-20', amount: 5000, alloc: { 'bucket:travel': 2000, invest: 1000, checking: 500 } }];
+      const none = L.forecast(plan, [], sim, '2026-12-10', '2027-03', []);
+      const f = L.forecast(plan, [], sim, '2026-12-10', '2027-03', ev);
+      const d = {}; for (const k in f.scenario) { const x = Math.round((f.scenario[k] - f.base[k]) * 100) / 100; if (x) d[k] = x; }
+      const later = L.forecast(plan, [], sim, '2026-12-10', '2027-03', [{ date: '2027-06-01', amount: 999, alloc: {} }]);
+      return { diff: d, sameWithoutEvents: JSON.stringify(none.base) === JSON.stringify(none.scenario), eventAfterHorizonIgnored: JSON.stringify(later.base) === JSON.stringify(later.scenario) };
+    """)
+    assert got == {"diff": {"travel": 2000, "invest": 1000, "checking": 500, "emergency": 1500},
+                   "sameWithoutEvents": True, "eventAfterHorizonIgnored": True}

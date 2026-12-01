@@ -75,10 +75,10 @@ def test_the_new_month_opens_with_the_real_balances_of_the_last_one(imported: Pa
     assert snaps["2027-01"]["closing"]["checking"] == snaps["2026-12"]["closing"]["checking"] - 20
 
 
-def test_the_tabs_are_today_paydays_plan_and_more(imported: Page):
+def test_the_tabs_are_today_paydays_plan_projections_and_more(imported: Page):
     page = imported
     visible = page.locator("#nav button:visible, #bottom button:visible")
-    expect(visible).to_have_text(["Today", "Paydays", "Plan", "More"])
+    expect(visible).to_have_text(["Today", "Paydays", "Plan", "Projections", "More"])
     nav(page, "More")
     expect(page.locator("#view").get_by_role("button", name="Reports")).to_be_visible()
     expect(page.locator("#view").get_by_role("button", name="Settings")).to_be_visible()

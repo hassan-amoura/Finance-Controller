@@ -105,6 +105,34 @@
     return out.filter(t => t.amount !== 0);
   }
 
+  // ---------- projections ----------
+  /** Where every account would stand at the end of horizonYm: real balances today + the plan still to come (+ a what-if).
+   *  Pure: nothing is stored or changed. events: [{ date, amount, alloc: { checking|invest|bucket:id: amount } }]; the rest stays in the HYSA. */
+  function forecast(plan, txns, sim, today, horizonYm, events) {
+    const end = E.monthEnd(horizonYm), now = balances(plan, txns, today), out = { ...now };
+    const move = (from, to, amt) => {
+      if (from && from in out && !PASS_THROUGH.includes(from)) out[from] -= amt;
+      if (to && to in out && !PASS_THROUGH.includes(to)) out[to] += amt;
+    };
+    for (const p of sim.paydays) { // paydays not yet received, and transfers not yet sent
+      if (p.date > end) continue;
+      const sent = sentOf(txns, p.id);
+      if (!incomeOf(txns, p.id)) move(null, "emergency", num(p.amount));
+      for (const l of paydayLines(p)) if (!sent[l.key]) move("emergency", l.to, l.amount);
+    }
+    for (const w of plan.withdrawals || []) if (w.date > today && w.date <= end) move(w.bucket, null, num(w.amount));
+    const use = num(plan.checking && plan.checking.expectedUse), thisYm = E.ymOf(today);
+    for (const r of sim.rows) if (r.ym >= thisYm && r.ym <= horizonYm) { const planned = num(r.spending) * use; move("checking", null, r.ym === thisYm ? Math.max(0, planned - spentIn(txns, r.ym)) : planned); }
+    const base = { ...out };
+    for (const ev of events || []) { // the what-if
+      if (!ev.date || ev.date > end) continue;
+      move(null, "emergency", num(ev.amount));
+      for (const key in ev.alloc || {}) { const a = num(ev.alloc[key]); if (a > 0) move("emergency", key.startsWith("bucket:") ? key.slice(7) : key, a); }
+    }
+    const round = o => { const x = {}; for (const k in o) x[k] = r2(o[k]); return x; };
+    return { now, base: round(base), scenario: round(out) };
+  }
+
   // ---------- months & snapshots ----------
   const deepFreeze = o => { if (o && typeof o === "object" && !Object.isFrozen(o)) { Object.freeze(o); Object.values(o).forEach(deepFreeze); } return o; };
   /** Finished calendar months (before today's) that have data but no snapshot yet, oldest first. */
@@ -133,7 +161,7 @@
     })));
   }
 
-  const api = { deepFreeze, monthsToClose, snapshot, accounts, openDate, balances, inMonth, spentIn, actualView, paydayLines, incomeOf, sentOf, fromV3, PASS_THROUGH, r2 };
+  const api = { forecast, deepFreeze, monthsToClose, snapshot, accounts, openDate, balances, inMonth, spentIn, actualView, paydayLines, incomeOf, sentOf, fromV3, PASS_THROUGH, r2 };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.FolioLedger = api;
 })(this);

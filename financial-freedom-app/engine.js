@@ -198,6 +198,20 @@
           t: { car: toCar, emergency: be, future: bf, invest: bi, futureId: fut } });
       }
 
+      // extra expected money (an applied scenario): lands in the HYSA, part of it goes where it was told to
+      for (const x of (plan.extras || []).filter(x => ymOf(x.date) === ym)) {
+        const alloc = x.alloc || {}; let used = 0;
+        for (const key in alloc) {
+          const amt = num(alloc[key]); if (amt <= 0) continue;
+          const id = key === "invest" ? "invest" : key.startsWith("bucket:") ? key.slice(7) : null; // "checking" is real money only: the plan doesn't track it as a fund
+          used += amt;
+          if (id && bal.hasOwnProperty(id)) { bal[id] += amt; events.push({ date: x.date, fund: id, amount: amt }); }
+        }
+        const rest = num(x.amount) - used;
+        bal.emergency += rest; events.push({ date: x.date, fund: "emergency", amount: rest });
+        paydays.push({ id: "extra-" + x.id, date: x.date, kind: "extra", label: x.label || "Extra money", ym, amount: num(x.amount), t: { alloc: { ...alloc }, emergency: rest } });
+      }
+
       // money moved from checking into a bucket (actual)
       for (const mv of moves.filter(m => ymOf(m.date) === ym)) {
         if (bal.hasOwnProperty(mv.bucket)) { bal[mv.bucket] += num(mv.amount); events.push({ date: mv.date, fund: mv.bucket, amount: num(mv.amount) }); }

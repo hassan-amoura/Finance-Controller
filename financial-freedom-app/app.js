@@ -6,6 +6,7 @@ const TABS = [
   ["today", "Today", '<path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>'],
   ["paydays", "Paydays", '<path d="M4 6h16v12H4z M4 10h16 M8 15h3"/>'],
   ["plan", "Plan", '<path d="M4 19V9 M10 19V5 M16 19v-7 M22 19H2"/>'],
+  ["projections", "Projections", '<path d="M3 17l6-6 4 4 8-9 M15 6h6v6"/>'],
   ["more", "More", '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>']
 ];
 const MORE = ["more", "reports", "partner", "settings"]; // pages that live under the More tab
@@ -111,7 +112,7 @@ function render() {
   R = L.balances(P(), T(), TODAY);
   rollover();
   nav();
-  const views = { today: todayView, paydays: paydaysView, plan: planPage, more: moreView, reports: reportsView, settings: settingsView };
+  const views = { today: todayView, paydays: paydaysView, plan: planPage, projections: projectionsView, more: moreView, reports: reportsView, settings: settingsView };
   const banner = db.meta.example ? `<div class="panel lilac" style="margin-bottom:14px"><strong>You're looking at example numbers.</strong><div class="small" style="margin-top:4px">Bring in your own budget spreadsheet when you're ready — nothing is uploaded anywhere.</div><div class="actions"><button class="btn sm" onclick="$('fileSheet').click()">Import my spreadsheet</button><button class="btn ghost sm" onclick="go('settings')">Set it up by hand</button></div></div>` : "";
   $("view").innerHTML = banner + (views[tab] || todayView)();
 }
@@ -240,6 +241,13 @@ function transferLines(p) {
     const stays = staysFromPayday(p);
     out.push([stays >= 0 ? `Leave in ${esc(a.emergency)}` : `Pull from ${esc(a.emergency)} <span class="muted">(negative = this check is short)</span>`,
       inc ? `<strong class="${stays < 0 ? "neg" : ""}">${fmt(stays)}</strong>` : tcell(p.id, "amex", t.amex, "leave in emergency account", { ov: E.has(pl.emergency.overrides, p.ym) })]);
+  } else if (p.kind === "extra") {
+    for (const key in t.alloc) {
+      const amt = Number(t.alloc[key]) || 0; if (amt <= 0) continue;
+      const label = key === "checking" ? `${esc(a.checking)} — spending` : key === "invest" ? `${esc(a.invest)} — investing` : `${esc(a.buckets)} · ${esc(fundName(key.slice(7)))}`;
+      out.push([label, lineCtl(p, key, amt, key === "checking" ? "spending to checking" : fundName(key.replace("bucket:", "")), { fixed: true })]);
+    }
+    out.push([`Leave in ${esc(a.emergency)}`, `<span class="pos">${fmt(L.incomeOf(T(), p.id) ? staysFromPayday(p) : t.emergency)}</span>`]);
   } else {
     if (t.car) out.push(["Car loan payoff", lineCtl(p, "car", t.car, "car payoff", { fixed: true })]);
     if (Math.round(t.future) && t.futureId) out.push([`${esc(a.buckets)} · ${esc(fundName(t.futureId))}`, lineCtl(p, "bucket:" + t.futureId, t.future, fundName(t.futureId), { fixed: true })]);
@@ -251,12 +259,14 @@ function transferLines(p) {
 function paydayCard(p) {
   const st = payState(p), done = st === "done", past = p.date < TODAY, inc = L.incomeOf(T(), p.id);
   const head = inc ? `<input class="cell sent" type="number" inputmode="decimal" step="1" value="${Math.round(inc.amount * 100) / 100}" onfocus="this.select()" onchange="editIncome('${p.id}',this.value)" aria-label="${p.kind === "pay" ? "paycheck" : "bonus take-home"}">`
+    : p.kind === "extra" ? `<strong>${fmt(p.amount)}</strong>`
     : p.kind === "pay" ? tcell(p.id, "pay", p.amount, "paycheck")
     : tcell(p.id, "bonus", p.amount, "bonus take-home", { ov: E.has(P().bonus.payouts.find(b => "bonus-" + b.id === p.id), "actualNet") });
   return `<div class="panel payday ${p.kind === "bonus" ? "bonus" : ""} ${done ? "past" : ""}">
     <div class="line" style="padding-top:0"><div class="l"><h3>${E.dateLabel(p.date)}${p.date === TODAY ? ' <span class="pill">Today</span>' : ""}</h3><div class="muted small">${esc(p.label)} · lands in ${esc(P().accounts.emergency)}${p.kind === "bonus" && !inc ? " · type the real check when it lands" : ""}</div></div><div class="r big-cell">${head}</div></div>
     ${gotPaidNote(p)}${inc ? `<div class="muted small" style="padding:6px 0">In the bank now: ${esc(P().accounts.emergency)} <strong>${fmt(R.emergency)}</strong></div>` : ""}
     ${transferLines(p).map(l => `<div class="line"><span class="l small">${l[0]}</span><strong class="r">${l[1]}</strong></div>`).join("")}
+    ${p.kind === "extra" && !inc ? `<div class="muted small"><button class="link" onclick="removeExtra('${p.id.slice(6)}')">Remove this expected money from the plan</button></div>` : ""}
     <div class="actions" style="justify-content:space-between;align-items:center"><label class="check"><input type="checkbox" ${done ? "checked" : ""} onchange="markDone('${p.id}',this.checked)"> Transfers done</label>
     ${past && !done ? '<span class="pill warn">Not marked done</span>' : done ? '<span class="pill done">Done</span>' : ""}</div></div>`;
 }
@@ -365,6 +375,70 @@ function moveForm() {
 }
 function saveMove(e) { e.preventDefault(); const f = e.target.elements; T().push({ id: uid(), kind: "transfer", from: "checking", to: f.bucket.value, amount: Number(f.amount.value), date: f.date.value, note: "" }); save("Moved — nice"); closeModal(); render(); }
 function delEntry(id) { if (!confirm("Delete this entry?")) return; db.ledger.txns = T().filter(x => x.id !== id); save("Deleted"); closeModal(); render(); }
+
+// ---------- PROJECTIONS: a sandbox. Nothing here changes real balances or the plan until you press Apply. ----------
+const scenarioById = id => db.scenarios.find(x => x.id === id);
+function activeScenario() { return scenarioById(ui.scenario) || db.scenarios[0] || null; }
+function scenarioTargets() {
+  return [{ key: "checking", name: P().accounts.checking }, ...P().buckets.map(b => ({ key: "bucket:" + b.id, name: b.name })), { key: "invest", name: P().accounts.invest }];
+}
+function newScenario() { const sc = { id: uid(), name: "Scenario " + (db.scenarios.length + 1), events: [] }; db.scenarios.push(sc); ui.scenario = sc.id; save(); render(); }
+function renameScenario(id, v) { const sc = scenarioById(id); if (sc && v.trim()) { sc.name = v.trim(); save(); } render(); }
+function delScenario(id) { if (!confirm("Delete this scenario? Nothing real changes.")) return; db.scenarios = db.scenarios.filter(x => x.id !== id); ui.scenario = null; save(); render(); }
+function addEvent(sid) { const sc = scenarioById(sid); if (!sc) return; sc.events.push({ id: uid(), date: TODAY, amount: 0, label: "Bonus", alloc: {} }); save(); render(); }
+function delEvent(sid, eid) { const sc = scenarioById(sid); if (!sc) return; sc.events = sc.events.filter(e => e.id !== eid); save(); render(); }
+function setEvent(sid, eid, field, raw) {
+  const ev = (scenarioById(sid) || { events: [] }).events.find(e => e.id === eid); if (!ev) return;
+  if (field === "amount") ev.amount = Math.max(0, Number(raw) || 0); else if (field === "date") { if (raw) ev.date = raw; } else ev.label = raw;
+  save(); render();
+}
+function setAlloc(sid, eid, key, raw) {
+  const ev = (scenarioById(sid) || { events: [] }).events.find(e => e.id === eid); if (!ev) return;
+  const v = Math.max(0, Number(raw) || 0); if (v > 0) ev.alloc[key] = v; else delete ev.alloc[key];
+  save(); render();
+}
+function applyScenario(sid) {
+  const sc = scenarioById(sid); if (!sc || sc.appliedOn) return;
+  const evs = sc.events.filter(e => Number(e.amount) > 0 && e.date); if (!evs.length) return;
+  if (!confirm(`Add ${evs.length} expected payment${evs.length > 1 ? "s" : ""} to your real plan? They'll show up on Paydays, ready to receive and send.`)) return;
+  P().extras = P().extras || [];
+  for (const e of evs) P().extras.push({ id: e.id, date: e.date, amount: Number(e.amount), label: e.label || "Extra money", alloc: { ...e.alloc } });
+  sc.appliedOn = TODAY; db.meta.example = false; save("Applied to your plan"); render();
+}
+function removeExtra(id) { P().extras = (P().extras || []).filter(x => x.id !== id); db.scenarios.forEach(sc => { if (sc.events.some(e => e.id === id)) delete sc.appliedOn; }); save("Removed from the plan"); render(); }
+function projectionsView() {
+  const sc = activeScenario();
+  const head = `<div class="section-head" style="margin-top:0"><div><h1>Projections</h1><div class="muted">A sandbox: type money you expect and where you'd put it. Nothing real changes unless you press Apply.</div></div></div>`;
+  const months = S.months.filter(m => m >= E.ymOf(TODAY));
+  if (!months.length) return head + `<div class="empty">Your plan has no months left. Extend it in Settings first.</div>`;
+  const horizon = months.includes(ui.horizon) ? ui.horizon : months[months.length - 1];
+  const bar = `<div class="plan-bar"><label class="field" style="margin:0">Scenario<select aria-label="Scenario" onchange="ui.scenario=this.value;render()">${db.scenarios.map(x => `<option value="${x.id}" ${sc && x.id === sc.id ? "selected" : ""}>${esc(x.name)}</option>`).join("") || "<option>—</option>"}</select></label>
+    <label class="field" style="margin:0">Look at the end of<select aria-label="Horizon" onchange="ui.horizon=this.value;render()">${months.map(m => `<option value="${m}" ${m === horizon ? "selected" : ""}>${E.monthLabel(m, true)}</option>`).join("")}</select></label>
+    <div class="actions" style="margin:0"><button class="btn sm" onclick="newScenario()">+ New scenario</button>${sc ? `<button class="btn ghost sm" onclick="delScenario('${sc.id}')">Delete scenario</button>` : ""}</div></div>`;
+  if (!sc) return head + bar + `<div class="empty" style="margin-top:14px">No scenarios yet. Start one to try “what if I got a bonus?” without touching anything real.</div>`;
+  const targets = scenarioTargets();
+  const events = sc.events.map(ev => {
+    const placed = Object.values(ev.alloc).reduce((a, b) => a + Number(b), 0), stays = Number(ev.amount) - placed;
+    return `<div class="panel" style="margin-top:12px"><div class="form-grid"><label class="field">What is it<input aria-label="Label" value="${esc(ev.label)}" onchange="setEvent('${sc.id}','${ev.id}','label',this.value)" ${sc.appliedOn ? "disabled" : ""}></label>
+      <label class="field">Amount<input aria-label="Amount" type="number" inputmode="decimal" step="1" value="${Number(ev.amount) || ""}" onchange="setEvent('${sc.id}','${ev.id}','amount',this.value)" ${sc.appliedOn ? "disabled" : ""}></label>
+      <label class="field">When<input aria-label="Date" type="date" value="${esc(ev.date)}" onchange="setEvent('${sc.id}','${ev.id}','date',this.value)" ${sc.appliedOn ? "disabled" : ""}></label></div>
+      <div class="eyebrow" style="margin-top:12px">Where would it go?</div>
+      ${targets.map(t => `<div class="line"><span class="l small">${esc(t.name)}</span><span class="r"><input class="cell" type="number" inputmode="decimal" step="1" value="${ev.alloc[t.key] || ""}" placeholder="0" aria-label="Put in ${esc(t.name)}" onfocus="this.select()" onchange="setAlloc('${sc.id}','${ev.id}','${t.key}',this.value)" ${sc.appliedOn ? "disabled" : ""}></span></div>`).join("")}
+      <div class="line total"><span class="l">Stays in ${esc(P().accounts.emergency)}</span><span class="r ${stays < 0 ? "neg" : ""}">${fmt(stays)}</span></div>
+      ${stays < 0 ? '<div class="note warnnote">You\'ve placed more than the amount.</div>' : ""}
+      ${sc.appliedOn ? "" : `<div class="actions"><button class="btn danger sm" onclick="delEvent('${sc.id}','${ev.id}')">Remove</button></div>`}</div>`;
+  }).join("");
+  const F = L.forecast(P(), T(), S, TODAY, horizon, sc.appliedOn ? [] : sc.events);
+  const rows = L.accounts(P()).filter(a => a.kind !== "card").map(a => {
+    const name = a.kind === "hysa" ? `Emergency fund · ${esc(a.name)}` : esc(a.name), diff = F.scenario[a.id] - F.base[a.id];
+    return `<tr data-acct="${esc(a.id)}"><td>${name}</td><td>${fmt(F.now[a.id])}</td><td>${fmt(F.base[a.id])}</td><td><strong>${fmt(F.scenario[a.id])}</strong></td><td class="${diff > 0.5 ? "pos" : diff < -0.5 ? "neg" : "muted"}">${Math.abs(diff) < 0.5 ? "—" : (diff > 0 ? "+" : "−") + fmt(Math.abs(diff))}</td></tr>`;
+  }).join("");
+  return head + bar + (sc.appliedOn ? `<div class="note" style="margin-top:14px">Applied on ${E.dateLabel(sc.appliedOn)}: this money is now in your plan as expected paydays (see Paydays).</div>` : "")
+    + events + (sc.appliedOn ? "" : `<div class="actions"><button class="btn ghost" onclick="addEvent('${sc.id}')">+ Add money I expect</button></div>`)
+    + `<div class="section-head"><h2>What every account would look like</h2><span class="muted small">end of ${E.monthLabel(horizon, true)}</span></div>
+    <div class="panel table-wrap" style="padding:8px 12px"><table class="table" id="projection"><thead><tr><th>Account</th><th><span class="pill real">In the bank</span> now</th><th><span class="pill budget">Budget</span> only</th><th>With this scenario</th><th>Change</th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${sc.appliedOn || !sc.events.some(e => Number(e.amount) > 0) ? "" : `<div class="actions"><button class="btn" onclick="applyScenario('${sc.id}')">Apply to my plan</button><span class="muted small" style="align-self:center">Adds these as expected paydays. You can still remove them from Paydays.</span></div>`}`;
+}
 
 // ---------- MORE ----------
 function moreView() {
