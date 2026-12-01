@@ -166,12 +166,14 @@ function todayView() {
       : `<div class="eyebrow">Paydays</div><div class="muted" style="margin-top:8px">No more paydays in this plan. Extend the plan in Settings.</div>`}</div>
   </div>
   <div class="section-head"><h2>Your funds</h2><button class="link" onclick="go('goals')">All goals →</button></div>
+  ${!db.meta.hintBalances && !db.meta.example && f.every(x => !R[x.id]) ? `<div class="note" role="note" style="margin:0 0 12px">Your spreadsheet doesn't include bank balances. Tap each account below to enter the real balance from your bank. <button class="link" onclick="dismissHint()">Got it</button></div>` : ""}
   <div class="grid3 funds">${f.map(x => fundMini(x)).join("")}
     <div class="panel"><div class="eyebrow">Car loan</div><div class="number">${car > 0 ? fmt(car) : "Paid off"}</div><div class="muted small">${car > 0 ? (S.carPaidOn ? "On track to be paid off " + E.dateLabel(S.carPaidOn) : "Not paid off within this plan") : "Its payment now goes to investing"}</div>
       ${Number(P().car.balance) > 0 ? `<div class="progress"><div style="width:${clamp((1 - car / P().car.balance) * 100, 0, 100)}%"></div></div>` : ""}</div>
     ${nextBonus ? `<div class="panel lilac"><div class="eyebrow" style="color:#6e58a0">Next bonus</div><div class="number">${fmt(E.bonusNet(P(), nextBonus))}</div><div class="small">${E.dateLabel(nextBonus.date)} · ${esc(nextBonus.label)} · estimate</div></div>` : ""}
   </div>`;
 }
+function dismissHint() { db.meta.hintBalances = true; save(); render(); }
 function fundMini(f) {
   const now = nowBal(f), target = Number(f.cap) > 0 ? Number(f.cap) : Number(f.goal) > 0 ? Number(f.goal) : 0;
   return `<div class="panel"><div class="eyebrow">${esc(f.name)}</div><button class="number tap" onclick="fundForm('${f.id}')" title="Tap to enter the real balance">${fmt(now)}</button>
