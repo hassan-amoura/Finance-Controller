@@ -112,7 +112,7 @@ function render() {
   R = L.balances(P(), T(), TODAY);
   rollover();
   nav();
-  const views = { today: todayView, paydays: paydaysView, plan: planPage, projections: projectionsView, more: moreView, reports: reportsView, settings: settingsView };
+  const views = { today: todayView, paydays: paydaysView, plan: planPage, projections: projectionsView, more: moreView, partner: partnerView, reports: reportsView, settings: settingsView };
   const banner = db.meta.example ? `<div class="panel lilac" style="margin-bottom:14px"><strong>You're looking at example numbers.</strong><div class="small" style="margin-top:4px">Bring in your own budget spreadsheet when you're ready — nothing is uploaded anywhere.</div><div class="actions"><button class="btn sm" onclick="$('fileSheet').click()">Import my spreadsheet</button><button class="btn ghost sm" onclick="go('settings')">Set it up by hand</button></div></div>` : "";
   $("view").innerHTML = banner + (views[tab] || todayView)();
 }
@@ -445,7 +445,14 @@ function moreView() {
   const row = (to, title, text) => `<button class="panel more-row" onclick="go('${to}')"><div><h3>${title}</h3><div class="muted">${text}</div></div><span aria-hidden="true">›</span></button>`;
   return `<div class="section-head" style="margin-top:0"><div><h1>More</h1></div></div>
   ${row("reports", "Reports", "Flip back through finished months and see them as they were.")}
+  ${row("partner", "Partner", "Budget together. Coming soon.")}
   ${row("settings", "Settings", "Accounts, paychecks, bills, import and backup.")}`;
+}
+
+// ---------- PARTNER (placeholder: nothing is shared and nothing leaves this device) ----------
+function partnerView() {
+  return `<div class="section-head" style="margin-top:0"><div><h1>Partner</h1></div><button class="btn ghost sm" onclick="go('more')">Back</button></div>
+  <div class="panel lilac"><div class="eyebrow" style="color:#6e58a0">Partner</div><div class="number">Coming soon</div></div>`;
 }
 
 // ---------- MONTHS & REPORTS ----------
