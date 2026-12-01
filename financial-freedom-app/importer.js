@@ -56,7 +56,9 @@
       const row = [];
       for (let C = 0; C <= r.e.c; C++) {
         const c = sheet[XLSX.utils.encode_cell({ r: R, c: C })];
-        row.push(c ? { v: c.v instanceof Date ? c.v : c.v, f: c.f || null } : { v: null, f: null });
+        // A formula with no saved value comes out of SheetJS as a stub {t:"z", v:0}: that 0 is fake, so treat it as unknown.
+        const noCache = !!c && !!c.f && (c.t === "z" || c.v == null);
+        row.push(c ? { v: noCache ? null : c.v, f: c.f || null, noCache } : { v: null, f: null });
       }
       rows.push(row);
     }
@@ -176,7 +178,7 @@
         let b = null;
         if (!c.f) b = toNumber(c.v);
         else if (id === "toys") { const m = String(c.f).match(/MIN\(\s*(-?\d+(?:\.\d+)?)/i); b = m ? Number(m[1]) : null; }
-        else { const m = String(c.f).match(/^=?\s*(-?\d+(?:\.\d+)?)\s*\+/); b = m ? Number(m[1]) : null; } // "=400+redirect+overflow"
+        else { const m = String(c.f).match(/^=?\s*(-?\d+(?:\.\d+)?)\s*\+/); b = m ? Number(m[1]) : toNumber(c.v); } // "=400+redirect+overflow"; otherwise the saved value
         if (b != null) vals[ym] = b;
       });
       return vals;
@@ -299,7 +301,10 @@
     const sa = byName("spending") || grids.find(x => x.grid.some(r => low(r[0]).includes("checking balance today")));
     if (sa) readChecking(sa.grid, plan, found);
     void all;
-    return { plan, found: [...found] };
+    // formulas the file saved without a value can't be read: say so instead of quietly importing zeros
+    const unsaved = all.reduce((n, g) => n + g.reduce((m, r) => m + r.filter(c => c.noCache).length, 0), 0);
+    const warnings = unsaved ? [unsaved + " formula cell" + (unsaved === 1 ? " has" : "s have") + " no saved value, so " + (unsaved === 1 ? "it was" : "they were") + " skipped. Open the file in Excel or Google Sheets, save it, and import it again."] : [];
+    return { plan, found: [...found], warnings };
   }
 
   function fromWorkbook(XLSX, wb, basePlan) {

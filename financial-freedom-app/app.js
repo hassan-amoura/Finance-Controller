@@ -554,6 +554,7 @@ async function onSheetFile(e) {
     pendingImport = res.plan;
     const sim = E.simulate(res.plan, db ? db.actual : {}, { today: TODAY }), r0 = sim.rows.find(r => r.ym >= E.budgetMonthOf(TODAY)) || sim.rows[0];
     modal("Review your import", `<p class="muted">Found in <strong>${esc(file.name)}</strong>:</p><div>${res.found.map(f => `<span class="pill" style="margin:0 6px 6px 0">${esc(f)}</span>`).join("")}</div>
+      ${(res.warnings || []).map(w => `<div class="note warnnote" role="alert">${esc(w)}</div>`).join("")}
       <div class="panel" style="margin-top:12px;background:var(--soft);box-shadow:none">
         <div class="kv"><span>Plan</span><strong>${E.monthLabel(sim.months[0])} – ${E.monthLabel(sim.months[sim.months.length - 1])}</strong></div>
         <div class="kv"><span>Spending money in ${E.monthLabel(r0.ym)}</span><strong>${fmt(r0.spending)}</strong></div>
