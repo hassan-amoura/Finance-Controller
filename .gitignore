@@ -1,0 +1,18 @@
+# Python / test tooling
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+test-results/
+playwright-report/
+
+# Never commit real budgets or backups. Only the made-up test fixture is allowed.
+*.xlsx
+!tests/fixtures/sample-budget.xlsx
+*.csv
+*backup*.json
+*-backup*
+folio-backup*
+
+.DS_Store
