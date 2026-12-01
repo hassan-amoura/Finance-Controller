@@ -5,7 +5,6 @@ from conftest import nav
 
 def test_backup_and_restore(imported: Page, tmp_path):
     page = imported
-    nav(page, "Spend")
     page.get_by_role("button", name="+ Log spending").first.click()
     page.locator("#modal").get_by_label("Amount").fill("75")
     page.locator("#modal").get_by_role("button", name="Save").click()

@@ -13,11 +13,10 @@ def log_spending(page: Page, amount: str, note: str):
 
 def test_overspending_comes_out_of_savings_on_the_15th(imported: Page):
     page = imported
-    nav(page, "Spend")
     log_spending(page, "2300", "Christmas presents")
 
-    expect(page.locator(".panel.deep .big")).to_have_text("−$400")
-    expect(page.get_by_text("You're $400.00 over")).to_be_visible()
+    expect(page.locator(".panel.deep .big")).to_have_text("−$1,800")  # $500 in the bank − $2,300
+    expect(page.get_by_text("$400.00 over this month")).to_be_visible()  # $1,900 budgeted
 
     nav(page, "Paydays")
     dec15 = page.locator(".payday", has_text="Tue, Dec 15")
@@ -28,14 +27,12 @@ def test_overspending_comes_out_of_savings_on_the_15th(imported: Page):
 
 def test_logged_spending_survives_a_reload(imported: Page):
     page = imported
-    nav(page, "Spend")
     log_spending(page, "42.50", "Dog toys")
-    expect(page.get_by_text("Dog toys")).to_be_visible()
+    expect(page.locator(".spend-log").get_by_text("Dog toys")).to_be_visible()
 
     page.reload()
-    nav(page, "Spend")
-    expect(page.get_by_text("Dog toys")).to_be_visible()
-    expect(page.locator(".panel", has_text="Spent").locator(".number")).to_have_text("$42.50")
+    expect(page.locator(".spend-log").get_by_text("Dog toys")).to_be_visible()
+    expect(page.locator(".spend-log").get_by_text("−$42.50")).to_be_visible()
 
 
 def test_correcting_checking_to_the_real_balance(imported: Page):

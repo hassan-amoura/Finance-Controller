@@ -5,7 +5,6 @@ const KEY = "folio-v4", OLD_KEY = "folio-v3";
 const TABS = [
   ["today", "Today", '<path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>'],
   ["paydays", "Paydays", '<path d="M4 6h16v12H4z M4 10h16 M8 15h3"/>'],
-  ["spend", "Spend", '<path d="M12 3v18 M17 7.5c0-1.9-2.2-3-5-3s-5 1.1-5 3 2.2 2.7 5 3.2 5 1.4 5 3.3-2.2 3-5 3-5-1.1-5-3"/>'],
   ["goals", "Goals", '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".8"/>'],
   ["plan", "Plan", '<path d="M4 19V9 M10 19V5 M16 19v-7 M22 19H2"/>']
 ];
@@ -15,7 +14,7 @@ const TODAY = /^\d{4}-\d{2}-\d{2}$/.test(params.get("today") || "") ? params.get
 let db = load();
 let tab = (location.hash || "#today").slice(1);
 if (![...TABS.map(t => t[0]), "settings"].includes(tab)) tab = "today";
-const ui = { planMonth: null, spendMonth: null, showPast: false };
+const ui = { planMonth: null, showPast: false };
 let S = null; // the plan, simulated month by month (the budget)
 let AV = null; // the part of the ledger the plan engine needs
 let R = {}; // real balances today, worked out from the ledger
@@ -82,23 +81,11 @@ const planBal = f => E.balanceAsOf(S, f.id, TODAY, Number(f.start) || 0); // wha
 const budgetMonthNow = () => E.ymOf(TODAY); // months are calendar months
 const rowFor = ym => S.rows.find(r => r.ym === ym);
 function spentIn(ym) { return L.spentIn(T(), ym); }
-function movedIn(ym) { return L.inMonth(T(), ym).filter(t => t.kind === "transfer" && t.from === "checking").reduce((s, t) => s + Number(t.amount), 0); }
 function carNow() {
   const ym = E.ymOf(TODAY);
   if (ym < P().startMonth) return Number(P().car.balance) || 0;
   const r = rowFor(ym); if (!r) return S.car;
   return r.car + r.bonuses.filter(b => b.date > TODAY).reduce((t, b) => t + b.toCar, 0);
-}
-function projectedChecking() {
-  const now = R.checking, use = Number(P().checking.expectedUse) || 0;
-  let v = now;
-  for (const p of S.paydays) if (p.kind === "pay" && (p.date > TODAY || (p.date >= L.openDate(P(), "checking") && !L.incomeOf(T(), p.id)))) v += p.t.checking;
-  for (const r of S.rows) {
-    if (r.ym < budgetMonthNow()) continue;
-    const planned = r.spending * use;
-    v -= r.ym === budgetMonthNow() ? Math.max(0, planned - spentIn(r.ym) - movedIn(r.ym)) : planned;
-  }
-  return v;
 }
 
 // ---------- navigation ----------
@@ -116,7 +103,7 @@ function render() {
   S = E.simulate(P(), AV, { today: TODAY });
   R = L.balances(P(), T(), TODAY);
   nav();
-  const views = { today: todayView, paydays: paydaysView, spend: spendView, goals: goalsView, plan: planView, settings: settingsView };
+  const views = { today: todayView, paydays: paydaysView, goals: goalsView, plan: planView, settings: settingsView };
   const banner = db.meta.example ? `<div class="panel lilac" style="margin-bottom:14px"><strong>You're looking at example numbers.</strong><div class="small" style="margin-top:4px">Bring in your own budget spreadsheet when you're ready — nothing is uploaded anywhere.</div><div class="actions"><button class="btn sm" onclick="$('fileSheet').click()">Import my spreadsheet</button><button class="btn ghost sm" onclick="go('settings')">Set it up by hand</button></div></div>` : "";
   $("view").innerHTML = banner + (views[tab] || todayView)();
 }
@@ -159,7 +146,8 @@ function todayView() {
       <div class="muted">${r ? `Spending-money budget for ${E.monthLabel(ym, true)}: <strong style="color:#fff">${fmt(left)}</strong> left of ${cell(`ui.scope='one';setCell('spending','spending','${ym}',this.value)`, planned, { label: "this month's spending money", ov: !!r.spendFixed })}` : "Outside your plan's months — extend it in Settings."}</div>
       ${r && r.over > 0.5 ? `<div class="note warnnote" style="margin-top:10px">${fmt(r.over, true)} over this month. ${r.catchUp > 0.5 ? `On the 15th, ${overspendText(r.cuts)} and that tops checking back up.` : "Next month's 15th paycheck will make it up from savings."}</div>` : ""}
       ${r ? `<div class="progress"><div style="width:${clamp(planned ? spent / planned * 100 : 0, 0, 100)}%"></div></div>` : ""}
-      <div class="actions"><button class="btn alt" onclick="spendForm()">+ Log spending</button><button class="btn ghost" onclick="moveForm()">Move leftover to a bucket</button></div></div>
+      <div class="actions"><button class="btn alt" onclick="spendForm()">+ Log spending</button><button class="btn ghost" onclick="moveForm()">Move leftover to a bucket</button></div>
+      ${spendLog(ym)}</div>
     <div class="panel">${next ? `<div class="eyebrow">${next.date === TODAY ? "Payday — today" : "Next payday"}</div><div class="number">${E.dateLabel(next.date)}</div><div class="muted">${esc(next.label)} · ${fmt(next.amount)}</div>
       <div style="margin-top:8px">${transferLines(next).map(l => `<div class="line"><span class="l small">${l[0]}</span><strong class="r">${l[1]}</strong></div>`).join("")}</div>
       <div class="actions"><button class="btn sm" onclick="go('paydays')">Open payday</button>${overdue ? `<span class="pill warn">${overdue} earlier payday${overdue > 1 ? "s" : ""} not marked done</span>` : ""}</div>`
@@ -284,24 +272,31 @@ function paydaysView() {
     ${html || '<div class="empty" style="margin-top:14px">No upcoming paydays in this plan.</div>'}`;
 }
 
-// ---------- SPEND ----------
-function spendView() {
-  const months = S.months, ym = ui.spendMonth && months.includes(ui.spendMonth) ? ui.spendMonth : (months.includes(budgetMonthNow()) ? budgetMonthNow() : months[0]);
-  ui.spendMonth = ym;
-  const r = rowFor(ym), spent = spentIn(ym), moved = movedIn(ym), left = r.spending - spent - moved;
-  const items = L.inMonth(T(), ym).filter(t => t.from === "checking" && (t.kind === "spend" || t.kind === "transfer")).map(t => ({ ...t, type: t.kind === "transfer" ? "move" : "spend", bucket: t.to })).sort((a, b) => b.date.localeCompare(a.date));
-  const i = months.indexOf(ym);
-  return `<div class="section-head" style="margin-top:0"><div><h1>Spending</h1><div class="muted">Dates, fun, gifts, anything from checking. Bills on the card aren't tracked here.</div></div></div>
-  <div class="month-nav"><button class="btn ghost sm" ${i <= 0 ? "disabled" : ""} onclick="ui.spendMonth='${months[i - 1]}';render()">‹</button><strong>${E.monthLabel(ym, true)}</strong><button class="btn ghost sm" ${i >= months.length - 1 ? "disabled" : ""} onclick="ui.spendMonth='${months[i + 1]}';render()">›</button></div>
-  <div class="grid3" style="margin-top:14px">
-    <div class="panel deep"><div class="eyebrow">Left to spend</div><div class="big ${left < 0 ? "negbig" : ""}" style="font-size:40px">${fmt(left)}</div><div class="muted">of ${fmt(r.spending)} planned</div><div class="progress"><div style="width:${clamp(r.spending ? (spent + moved) / r.spending * 100 : 0, 0, 100)}%"></div></div></div>
-    <div class="panel"><div class="eyebrow">Spent</div><div class="number">${fmt(spent, true)}</div><div class="muted small">${moved ? fmt(moved) + " moved to buckets" : "Nothing moved to buckets yet"}</div></div>
-    <div class="panel"><div class="eyebrow">${esc(P().accounts.checking)}</div><button class="number tap" onclick="checkingForm()">${fmt(R.checking)}</button><div class="muted small">In the bank now · about ${fmt(projectedChecking())} by the end of the plan if you use ~${pct(P().checking.expectedUse)} of each month's money</div></div>
-  </div>
-  ${r.over > 0.5 ? `<div class="note warnnote">You're ${fmt(r.over, true)} over for ${E.monthLabel(ym, true)}. ${r.catchUp > 0.5 ? `The 15th paycheck covers it: ${overspendText(r.cuts)}, and checking gets topped back up.` : "Next month's 15th paycheck will cover it from savings."} Change the order in Settings → When you overspend.</div>` : left > 0.5 && ym < budgetMonthNow() ? `<div class="note">${fmt(left, true)} wasn't spent — it's still in checking. Move it to a bucket if you like.</div>` : ""}
-  <div class="actions"><button class="btn" onclick="spendForm()">+ Log spending</button><button class="btn alt" onclick="moveForm()">Move money to a bucket</button><button class="btn ghost" onclick="ui.planMonth='${ym}';go('plan')">Change this month's spending</button></div>
-  <div class="section-head"><h2>This month's entries</h2></div>
-  <div class="panel">${items.length ? items.map(s => `<div class="line"><div class="l"><strong>${esc(s.type === "move" ? "→ " + fundName(s.bucket) : s.note || "Spending")}</strong><div class="muted small">${E.dateLabel(s.date)}${s.type === "move" ? " · moved out of checking" : ""}</div></div><div class="r"><strong>${fmt(s.amount, true)}</strong><div><button class="link" onclick="delEntry('${s.type}','${s.id}')">Delete</button></div></div></div>`).join("") : '<div class="empty">Nothing logged for this month yet.</div>'}</div>`;
+// ---------- SPENDING LOG (lives inside the checking box on Today) ----------
+const shortDate = d => { const [y, m, day] = d.split("-").map(Number); return new Date(Date.UTC(y, m - 1, day)).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }); };
+/** This month's entries that touch checking, newest first. */
+function logItems(ym) {
+  return L.inMonth(T(), ym).map((t, i) => ({ t, i })).filter(({ t }) => t.from === "checking" || (t.kind === "adjust" && t.to === "checking"))
+    .sort((a, b) => b.t.date.localeCompare(a.t.date) || b.i - a.i).map(({ t }) => t);
+}
+function logLine(t) {
+  const what = t.kind === "transfer" ? "→ " + fundName(t.to) : t.kind === "adjust" ? "Correction" : t.note || "Spending";
+  const amt = t.kind === "adjust" ? (t.amount >= 0 ? "+" : "−") + fmt(Math.abs(t.amount), true) : "−" + fmt(t.amount, true);
+  return `<button class="log-line" onclick="entryForm('${t.id}')" aria-label="${esc(what)} ${esc(amt)} on ${esc(shortDate(t.date))}"><span class="d">${shortDate(t.date)}</span><span class="w">${esc(what)}</span><span class="a">${amt}</span></button>`;
+}
+function spendLog(ym) {
+  const items = logItems(ym);
+  return `<div class="spend-log" role="list" aria-label="Spending log">${items.length ? items.map(logLine).join("") : '<div class="log-empty">Nothing logged this month yet.</div>'}</div>`;
+}
+function entryForm(id) {
+  const t = T().find(x => x.id === id); if (!t) return;
+  const title = t.kind === "transfer" ? "Money moved to " + fundName(t.to) : t.kind === "adjust" ? "Balance correction" : "Spending";
+  modal(esc(title), `<form onsubmit="saveEntry(event,'${id}')"><div class="form-grid"><label class="field">Amount<input name="amount" type="number" inputmode="decimal" step=".01" ${t.kind === "adjust" ? "" : 'min=".01"'} required value="${esc(t.amount)}"></label><label class="field">Date<input name="date" type="date" value="${esc(t.date)}" required></label>${t.kind === "transfer" ? "" : `<label class="field full">What was it?<input name="note" value="${esc(t.note || "")}"></label>`}</div><div class="actions"><button class="btn">Save</button><button type="button" class="btn danger" onclick="delEntry('${id}')">Delete</button></div></form>`);
+}
+function saveEntry(e, id) {
+  e.preventDefault(); const f = e.target.elements, t = T().find(x => x.id === id); if (!t) return;
+  t.amount = Number(f.amount.value); t.date = f.date.value; if (f.note) t.note = f.note.value.trim();
+  save("Saved"); closeModal(); render();
 }
 function spendForm() {
   modal("Log spending", `<form onsubmit="saveSpend(event)"><div class="form-grid"><label class="field">Amount<input name="amount" type="number" inputmode="decimal" step=".01" min=".01" required></label><label class="field">Date<input name="date" type="date" value="${TODAY}" required></label><label class="field full">What was it? (optional)<input name="note" placeholder="Date night, PS5 games, dog toys…"></label></div><div class="actions"><button class="btn full">Save</button></div></form>`);
@@ -312,7 +307,7 @@ function moveForm() {
   modal("Move money to a bucket", `<p class="muted">Didn't need all your spending money? Move some out of checking so it keeps working for you.</p><form onsubmit="saveMove(event)"><div class="form-grid"><label class="field">Amount<input name="amount" type="number" inputmode="decimal" step=".01" min=".01" required></label><label class="field">To<select name="bucket">${opts}</select></label><label class="field">Date<input name="date" type="date" value="${TODAY}" required></label></div><div class="actions"><button class="btn full">Move it</button></div></form>`);
 }
 function saveMove(e) { e.preventDefault(); const f = e.target.elements; T().push({ id: uid(), kind: "transfer", from: "checking", to: f.bucket.value, amount: Number(f.amount.value), date: f.date.value, note: "" }); save("Moved — nice"); closeModal(); render(); }
-function delEntry(type, id) { if (!confirm("Delete this entry?")) return; db.ledger.txns = T().filter(x => x.id !== id); save("Deleted"); render(); }
+function delEntry(id) { if (!confirm("Delete this entry?")) return; db.ledger.txns = T().filter(x => x.id !== id); save("Deleted"); closeModal(); render(); }
 
 // ---------- GOALS ----------
 function goalsView() {
