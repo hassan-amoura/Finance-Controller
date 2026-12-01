@@ -285,7 +285,10 @@
         const clean = s => s.replace(/^→\s*/, "").replace(/\s*\(.*?\)\s*/g, " ").trim();
         for (const c of hdr) {
           const h = text(c), l = h.toLowerCase();
-          if (/stays in/.test(l)) plan.accounts.emergency = clean(h.replace(/stays in/i, "")).replace(/\s*\/.*$/, "").trim() + " HYSA";
+          // only real column headers: short, and starting with "→" or "Stays in" — not a note sentence that mentions them
+          if (h.length > 60 || /[.!?]\s/.test(h)) continue;
+          if (/^stays in/.test(l)) { const n = clean(h.replace(/^stays in/i, "")).replace(/\s*\/.*$/, "").trim(); if (n) plan.accounts.emergency = /hysa|savings/i.test(n) ? n : n + " HYSA"; }
+          else if (!/^→/.test(h)) continue;
           else if (/card/.test(l)) plan.accounts.card = clean(h.replace(/^→\s*pay\s*/i, ""));
           else if (/checking/.test(l)) plan.accounts.checking = clean(h);
           else if (/hysa|buckets/.test(l)) plan.accounts.buckets = clean(h).replace(/\s*buckets$/i, "");
