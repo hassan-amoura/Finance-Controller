@@ -109,3 +109,4 @@ details.panel summary:after{content:"+";float:right;color:var(--muted)}details.p
 .log-line{display:grid;grid-template-columns:52px 1fr auto;gap:10px;align-items:baseline;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid #ffffff1a;color:#fff;padding:9px 2px;font-size:13px}
 .log-line:hover{background:#ffffff12}.log-line .d{color:#a9d5bf}.log-line .w{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.log-line .a{font-weight:700}
 .log-empty{color:#bdd7c9;font-size:13px;padding:12px 2px}
+.cell.sent{border-color:#9fd0b6;background:#f1f9f4}.btn.send{padding:5px 9px;font-size:11px;margin-left:4px}

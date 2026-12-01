@@ -137,8 +137,10 @@ function startExample() {
 function todayView() {
   const ym = budgetMonthNow(), r = rowFor(ym), chk = R.checking;
   const planned = r ? r.spending : 0, spent = spentIn(ym), left = planned - spent;
-  const next = S.paydays.find(p => p.date >= TODAY && !A().done[p.id]) || S.paydays.find(p => p.date >= TODAY);
-  const overdue = S.paydays.filter(p => p.date < TODAY && !A().done[p.id] && p.date >= (P().checking.asOf || "")).length;
+  const next = S.paydays.find(p => payState(p) !== "done");
+  const waiting = S.paydays.filter(p => p !== next && p.date <= TODAY && payState(p) !== "done").length;
+  const nst = next ? payState(next) : "";
+  const nextEyebrow = !next ? "" : nst === "due" ? (next.date === TODAY ? "Payday — today" : "Payday — waiting for you") : nst === "received" ? "Payday — send the transfers" : "Next payday";
   const f = funds();
   const car = carNow(), nextBonus = (P().bonus.payouts || []).filter(b => b.date >= TODAY).sort((a, b) => a.date.localeCompare(b.date))[0];
   return `<div class="hero">
@@ -148,9 +150,10 @@ function todayView() {
       ${r ? `<div class="progress"><div style="width:${clamp(planned ? spent / planned * 100 : 0, 0, 100)}%"></div></div>` : ""}
       <div class="actions"><button class="btn alt" onclick="spendForm()">+ Log spending</button><button class="btn ghost" onclick="moveForm()">Move leftover to a bucket</button></div>
       ${spendLog(ym)}</div>
-    <div class="panel">${next ? `<div class="eyebrow">${next.date === TODAY ? "Payday — today" : "Next payday"}</div><div class="number">${E.dateLabel(next.date)}</div><div class="muted">${esc(next.label)} · ${fmt(next.amount)}</div>
+    <div class="panel">${next ? `<div class="eyebrow">${nextEyebrow}</div><div class="number">${E.dateLabel(next.date)}</div><div class="muted">${esc(next.label)} · ${fmt(L.incomeOf(T(), next.id) ? L.incomeOf(T(), next.id).amount : next.amount)}</div>
+      ${gotPaidNote(next)}
       <div style="margin-top:8px">${transferLines(next).map(l => `<div class="line"><span class="l small">${l[0]}</span><strong class="r">${l[1]}</strong></div>`).join("")}</div>
-      <div class="actions"><button class="btn sm" onclick="go('paydays')">Open payday</button>${overdue ? `<span class="pill warn">${overdue} earlier payday${overdue > 1 ? "s" : ""} not marked done</span>` : ""}</div>`
+      <div class="actions"><button class="btn sm" onclick="go('paydays')">Open payday</button>${waiting ? `<span class="pill warn">${waiting} more payday${waiting > 1 ? "s" : ""} waiting after this</span>` : ""}</div>`
       : `<div class="eyebrow">Paydays</div><div class="muted" style="margin-top:8px">No more paydays in this plan. Extend the plan in Settings.</div>`}</div>
   </div>
   <div class="section-head"><h2>Your funds</h2><button class="link" onclick="go('goals')">All goals →</button></div>
@@ -174,31 +177,77 @@ function overspendText(cuts, short) {
 }
 // ---------- PAYDAYS ----------
 const tcell = (pid, key, value, label, opts = {}) => `<input class="cell ${opts.ov ? "ov" : ""} ${value < 0 ? "negc" : ""}" type="number" inputmode="decimal" step="1" value="${Math.round(value)}" onfocus="this.select()" onchange="editTransfer('${pid}','${key}',this.value)" aria-label="${esc(label)}">`;
+// A payday is: upcoming → due (its date has come, nothing recorded) → received (the check is in the HYSA) → done (everything sent).
+function payState(p) {
+  const inc = L.incomeOf(T(), p.id);
+  if (A().done[p.id]) return "done";
+  if (inc) { const sent = L.sentOf(T(), p.id); return L.paydayLines(p).every(l => sent[l.key]) ? "done" : "received"; }
+  return p.date <= TODAY ? "due" : "upcoming";
+}
+function gotPaidNote(p) {
+  if (payState(p) !== "due") return "";
+  const acct = esc(P().accounts.emergency);
+  return `<div class="note" style="margin-top:10px">${acct} has ${fmt(R.emergency)} now — it will show <strong>${fmt(R.emergency + p.amount)}</strong> once this check lands. <button class="btn sm" onclick="gotPaid('${p.id}')">I got paid ${fmt(p.amount)}</button></div>`;
+}
+function gotPaid(pid) { const p = S.paydays.find(x => x.id === pid); if (!p || L.incomeOf(T(), pid)) return; receivePayday(p); save("Paycheck received"); render(); }
+function lineCtl(p, key, amount, label, opts = {}) {
+  const inc = L.incomeOf(T(), p.id), s = L.sentOf(T(), p.id)[key];
+  if (s) return `<input class="cell sent" type="number" inputmode="decimal" step="1" value="${Math.round(s.amount * 100) / 100}" onfocus="this.select()" onchange="editSent('${p.id}','${key}',this.value)" aria-label="${esc(label)}"> <span class="pill done">Sent</span> <button class="link" onclick="unsend('${p.id}','${key}')">Undo</button>`;
+  let ctl = opts.fixed ? fmt(amount) : tcell(p.id, key, amount, label, opts);
+  if (inc && amount > 0.004) ctl += ` <button class="btn sm send" onclick="sendKey('${p.id}','${key}')" title="Send ${esc(label)}">Send</button>`;
+  return ctl;
+}
+function sendKey(pid, key) {
+  const p = S.paydays.find(x => x.id === pid), l = p && L.paydayLines(p).find(x => x.key === key);
+  if (!l || L.sentOf(T(), pid)[key]) return;
+  sendLine(p, l); save("Sent"); render();
+}
+function unsend(pid, key) { const s = L.sentOf(T(), pid)[key]; if (!s) return; db.ledger.txns = T().filter(t => t !== s); delete A().done[pid]; save("Moved back"); render(); }
+function editSent(pid, key, raw) {
+  const s = L.sentOf(T(), pid)[key];
+  if (!s || raw === "" || !Number.isFinite(Number(raw))) { render(); return; }
+  s.amount = Math.max(0, Number(raw)); save("Updated"); render();
+}
+function editIncome(pid, raw) {
+  const i = L.incomeOf(T(), pid);
+  if (!i || raw === "" || !Number.isFinite(Number(raw))) { render(); return; }
+  i.amount = Math.max(0, Number(raw)); save("Paycheck updated"); render();
+}
+/** What stays in the HYSA from this payday if every transfer goes out at its current amount. */
+function staysFromPayday(p) {
+  const inc = L.incomeOf(T(), p.id); if (!inc) return p.t.amex !== undefined ? p.t.amex : p.t.emergency;
+  const sent = L.sentOf(T(), p.id);
+  return inc.amount - L.paydayLines(p).reduce((t, l) => t + (sent[l.key] ? Number(sent[l.key].amount) : l.amount), 0);
+}
 function transferLines(p) {
   const a = P().accounts, t = p.t, out = [], pl = P(), r = rowFor(p.ym) || {};
   const isB = p.kind === "pay" && p.date.slice(8) === "15";
   if (p.kind === "pay") {
     const billsOv = isB ? E.has(pl.bills.on15thOverrides, p.ym) : E.has(pl.bills.on1stOverrides, p.ym);
-    out.push([`${esc(a.card)} — bills`, tcell(p.id, "card", t.card, "bills", { ov: billsOv })]);
-    out.push([`${esc(a.checking)} — spending${t.topUp > 0.5 ? ` <span class="neg">(incl. ${fmt(t.topUp)} to cover overspending: ${overspendText(t.cuts, true)})</span>` : ""}`, tcell(p.id, "checking", t.checking, "spending to checking", { ov: !!r.spendFixed || E.has(pl.spendingSplitA, p.ym) })]);
-    if (isB) for (const b of pl.buckets) out.push([`${esc(a.buckets)} · ${esc(b.name)}`, tcell(p.id, "bucket:" + b.id, t.buckets[b.id] || 0, b.name, { ov: E.has(b.overrides, p.ym) })]);
-    if (isB || Math.round(t.invest)) out.push([`${esc(a.invest)} — investing${!isB ? ' <span class="muted">(freed-up car payment)</span>' : ""}`, isB ? tcell(p.id, "invest", t.invest, "investing", { ov: E.has(pl.invest.overrides, p.ym) }) : fmt(t.invest)]);
-    out.push([t.amex >= 0 ? `Leave in ${esc(a.emergency)}` : `Pull from ${esc(a.emergency)} <span class="muted">(negative = this check is short)</span>`, tcell(p.id, "amex", t.amex, "leave in emergency account", { ov: E.has(pl.emergency.overrides, p.ym) })]);
+    const inc = L.incomeOf(T(), p.id);
+    out.push([`${esc(a.card)} — bills`, lineCtl(p, "card", t.card, "bills", { ov: billsOv })]);
+    out.push([`${esc(a.checking)} — spending${t.topUp > 0.5 ? ` <span class="neg">(incl. ${fmt(t.topUp)} to cover overspending: ${overspendText(t.cuts, true)})</span>` : ""}`, lineCtl(p, "checking", t.checking, "spending to checking", { ov: !!r.spendFixed || E.has(pl.spendingSplitA, p.ym) })]);
+    if (isB) for (const b of pl.buckets) out.push([`${esc(a.buckets)} · ${esc(b.name)}`, lineCtl(p, "bucket:" + b.id, t.buckets[b.id] || 0, b.name, { ov: E.has(b.overrides, p.ym) })]);
+    if (isB || Math.round(t.invest)) out.push([`${esc(a.invest)} — investing${!isB ? ' <span class="muted">(freed-up car payment)</span>' : ""}`, lineCtl(p, "invest", t.invest, "investing", { ov: E.has(pl.invest.overrides, p.ym), fixed: !isB })]);
+    const stays = staysFromPayday(p);
+    out.push([stays >= 0 ? `Leave in ${esc(a.emergency)}` : `Pull from ${esc(a.emergency)} <span class="muted">(negative = this check is short)</span>`,
+      inc ? `<strong class="${stays < 0 ? "neg" : ""}">${fmt(stays)}</strong>` : tcell(p.id, "amex", t.amex, "leave in emergency account", { ov: E.has(pl.emergency.overrides, p.ym) })]);
   } else {
-    if (t.car) out.push(["Car loan payoff", fmt(t.car)]);
-    if (Math.round(t.emergency)) out.push([`Leave in ${esc(a.emergency)}`, `<span class="pos">${fmt(t.emergency)}</span>`]);
-    if (Math.round(t.future) && t.futureId) out.push([`${esc(a.buckets)} · ${esc(fundName(t.futureId))}`, fmt(t.future)]);
-    if (Math.round(t.invest)) out.push([`${esc(a.invest)} — investing`, fmt(t.invest)]);
+    if (t.car) out.push(["Car loan payoff", lineCtl(p, "car", t.car, "car payoff", { fixed: true })]);
+    if (Math.round(t.future) && t.futureId) out.push([`${esc(a.buckets)} · ${esc(fundName(t.futureId))}`, lineCtl(p, "bucket:" + t.futureId, t.future, fundName(t.futureId), { fixed: true })]);
+    if (Math.round(t.invest)) out.push([`${esc(a.invest)} — investing`, lineCtl(p, "invest", t.invest, "investing", { fixed: true })]);
+    if (Math.round(t.emergency) || L.incomeOf(T(), p.id)) out.push([`Leave in ${esc(a.emergency)}`, `<span class="pos">${fmt(L.incomeOf(T(), p.id) ? staysFromPayday(p) : t.emergency)}</span>`]);
   }
   return out;
 }
 function paydayCard(p) {
-  const done = !!A().done[p.id], past = p.date < TODAY;
-  const head = p.kind === "pay"
-    ? tcell(p.id, "pay", p.amount, "paycheck")
+  const st = payState(p), done = st === "done", past = p.date < TODAY, inc = L.incomeOf(T(), p.id);
+  const head = inc ? `<input class="cell sent" type="number" inputmode="decimal" step="1" value="${Math.round(inc.amount * 100) / 100}" onfocus="this.select()" onchange="editIncome('${p.id}',this.value)" aria-label="${p.kind === "pay" ? "paycheck" : "bonus take-home"}">`
+    : p.kind === "pay" ? tcell(p.id, "pay", p.amount, "paycheck")
     : tcell(p.id, "bonus", p.amount, "bonus take-home", { ov: E.has(P().bonus.payouts.find(b => "bonus-" + b.id === p.id), "actualNet") });
   return `<div class="panel payday ${p.kind === "bonus" ? "bonus" : ""} ${done ? "past" : ""}">
-    <div class="line" style="padding-top:0"><div class="l"><h3>${E.dateLabel(p.date)}${p.date === TODAY ? ' <span class="pill">Today</span>' : ""}</h3><div class="muted small">${esc(p.label)} · lands in ${esc(P().accounts.emergency)}${p.kind === "bonus" ? " · type the real check when it lands" : ""}</div></div><div class="r big-cell">${head}</div></div>
+    <div class="line" style="padding-top:0"><div class="l"><h3>${E.dateLabel(p.date)}${p.date === TODAY ? ' <span class="pill">Today</span>' : ""}</h3><div class="muted small">${esc(p.label)} · lands in ${esc(P().accounts.emergency)}${p.kind === "bonus" && !inc ? " · type the real check when it lands" : ""}</div></div><div class="r big-cell">${head}</div></div>
+    ${gotPaidNote(p)}${inc ? `<div class="muted small" style="padding:6px 0">In the bank now: ${esc(P().accounts.emergency)} <strong>${fmt(R.emergency)}</strong></div>` : ""}
     ${transferLines(p).map(l => `<div class="line"><span class="l small">${l[0]}</span><strong class="r">${l[1]}</strong></div>`).join("")}
     <div class="actions" style="justify-content:space-between;align-items:center"><label class="check"><input type="checkbox" ${done ? "checked" : ""} onchange="markDone('${p.id}',this.checked)"> Transfers done</label>
     ${past && !done ? '<span class="pill warn">Not marked done</span>' : done ? '<span class="pill done">Done</span>' : ""}</div></div>`;
@@ -259,16 +308,16 @@ function markDone(id, v) {
   save(v ? "Marked done" : "Unmarked"); render();
 }
 function paydaysView() {
-  const upcoming = S.paydays.filter(p => p.date >= TODAY || !A().done[p.id]);
+  const upcoming = S.paydays.filter(p => p.date >= TODAY || payState(p) !== "done");
   const list = ui.showPast ? S.paydays : upcoming;
   let lastYm = "", html = "";
   for (const p of list) {
     if (p.ym !== lastYm) { lastYm = p.ym; html += `<div class="section-head"><h2>${E.monthLabel(p.ym, true)} budget</h2><span class="muted small">Spending ${fmt(rowFor(p.ym).spending)}</span></div>`; }
     html += paydayCard(p);
   }
-  return `<div class="section-head" style="margin-top:0"><div><h1>Paydays</h1><div class="muted">Each paycheck lands in ${esc(P().accounts.emergency)}. Send these amounts out, then tick it off.</div></div>
+  return `<div class="section-head" style="margin-top:0"><div><h1>Paydays</h1><div class="muted">Each paycheck lands in ${esc(P().accounts.emergency)}. When it does, tap “I got paid”, then send each amount — what's left is what stays.</div></div>
     <button class="btn ghost sm" onclick="ui.showPast=!ui.showPast;render()">${ui.showPast ? "Hide finished" : "Show all"}</button></div>
-    <div class="note">Every amount in a box can be changed right here. Change bills, a bucket or investing and the difference comes out of (or goes back to) what stays in ${esc(P().accounts.emergency)}; change that or the spending amount and your spending money moves instead. Changes here apply to that month only — use the Plan tab to change every month.</div>
+    <div class="note">Every amount in a box can be changed right here; once an amount is sent, changing it corrects the real balances. Change bills, a bucket or investing and the difference comes out of (or goes back to) what stays in ${esc(P().accounts.emergency)}; change that or the spending amount and your spending money moves instead. Changes here apply to that month only — use the Plan tab to change every month.</div>
     ${html || '<div class="empty" style="margin-top:14px">No upcoming paydays in this plan.</div>'}`;
 }
 

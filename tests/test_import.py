@@ -29,7 +29,10 @@ def test_today_after_import(imported: Page):
     page = imported
     expect(page.locator(".big").first).to_have_text("$500")  # the balance you typed; the Nov 30 paycheck counts once you mark it received
     expect(page.get_by_text("$1,900 left of")).to_be_visible()
-    expect(page.locator(".panel", has_text="Next payday")).to_contain_text("Tue, Dec 15")
+    # the Nov 30 paycheck has come and gone but you haven't said it landed, so it's the one waiting for you
+    waiting = page.locator(".panel", has_text="Payday — waiting for you")
+    expect(waiting).to_contain_text("Mon, Nov 30")
+    expect(waiting).to_contain_text("I got paid $3,100")
 
 
 def test_editing_a_transfer_rebalances_the_payday(imported: Page):
