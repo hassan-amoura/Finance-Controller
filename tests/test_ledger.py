@@ -1,0 +1,84 @@
+"""The ledger (real money) is pure maths, so these tests call it directly in the page: no clicking needed."""
+from playwright.sync_api import Page
+
+from conftest import open_app
+
+PLAN = """
+  const plan = FolioImporter.blankPlan('2026-12');
+  plan.accounts = { emergency: 'Zenith HYSA', checking: 'Acme checking', card: 'Acme card', buckets: 'Zenith buckets', invest: 'Brokerage' };
+  plan.emergency.start = 3300; plan.checking.start = 500; plan.checking.asOf = '2026-11-30';
+  plan.buckets.forEach(b => b.start = 0); plan.invest.start = 0;
+"""
+
+
+def run(page: Page, app_url, js):
+    open_app(page, app_url)
+    return page.evaluate("() => {" + PLAN + js + "}")
+
+
+def test_a_paycheck_lands_in_the_hysa_and_transfers_move_money(page: Page, app_url):
+    got = run(page, app_url, """
+      const L = FolioLedger, t = [];
+      t.push({ id: 'a', date: '2026-11-30', kind: 'income', from: null, to: 'emergency', amount: 4470, payday: 'p1' });
+      const afterPay = L.balances(plan, t).emergency;
+      t.push({ id: 'b', date: '2026-11-30', kind: 'transfer', from: 'emergency', to: 'card', amount: 2000, payday: 'p1', key: 'card' });
+      t.push({ id: 'c', date: '2026-11-30', kind: 'transfer', from: 'emergency', to: 'checking', amount: 950, payday: 'p1', key: 'checking' });
+      t.push({ id: 'd', date: '2026-11-30', kind: 'transfer', from: 'emergency', to: 'travel', amount: 300, payday: 'p1', key: 'bucket:travel' });
+      const b = L.balances(plan, t);
+      return { afterPay, hysa: b.emergency, checking: b.checking, travel: b.travel, card: b.card };
+    """)
+    assert got == {"afterPay": 7770, "hysa": 4520, "checking": 1450, "travel": 300, "card": 0}
+
+
+def test_logging_spending_drops_checking_by_exactly_that_amount(page: Page, app_url):
+    got = run(page, app_url, """
+      const L = FolioLedger, t = [{ id: 'a', date: '2026-12-01', kind: 'transfer', from: 'emergency', to: 'checking', amount: 950 }];
+      const before = L.balances(plan, t).checking;
+      t.push({ id: 's', date: '2026-12-03', kind: 'spend', from: 'checking', to: null, amount: 50, note: 'Dinner' });
+      return { before, after: L.balances(plan, t).checking, spentDec: L.spentIn(t, '2026-12'), spentNov: L.spentIn(t, '2026-11') };
+    """)
+    assert got == {"before": 1450, "after": 1400, "spentDec": 50, "spentNov": 0}
+
+
+def test_balances_are_never_stored_so_editing_a_transaction_changes_everything_after_it(page: Page, app_url):
+    got = run(page, app_url, """
+      const L = FolioLedger;
+      const t = [{ id: 'a', date: '2026-12-01', kind: 'income', from: null, to: 'emergency', amount: 1000 },
+                 { id: 'b', date: '2026-12-01', kind: 'transfer', from: 'emergency', to: 'travel', amount: 400 }];
+      const one = L.balances(plan, t);
+      t[1].amount = 100;
+      const two = L.balances(plan, t);
+      return { hysa: [one.emergency, two.emergency], travel: [one.travel, two.travel] };
+    """)
+    assert got == {"hysa": [3900, 4200], "travel": [400, 100]}
+
+
+def test_adjust_corrects_a_balance_and_card_stays_zero(page: Page, app_url):
+    got = run(page, app_url, """
+      const L = FolioLedger;
+      const t = [{ id: 'a', date: '2026-12-02', kind: 'adjust', from: null, to: 'checking', amount: -37.5, note: 'Correction' },
+                 { id: 'b', date: '2026-12-02', kind: 'transfer', from: 'emergency', to: 'card', amount: 1000 }];
+      const b = L.balances(plan, t);
+      return { checking: b.checking, hysa: b.emergency, card: b.card };
+    """)
+    assert got == {"checking": 462.5, "hysa": 2300, "card": 0}
+
+
+def test_the_v3_migration_reproduces_every_old_balance(imported: Page):
+    """An existing v3 database (paydays 'just happen' on their date) must show the same money after migrating."""
+    got = imported.evaluate("""() => {
+      const TODAY = '2026-12-10', E = FolioEngine, L = FolioLedger;
+      const db = JSON.parse(localStorage.getItem('folio-v3'));
+      db.actual.spends.push({ id: 's1', date: '2026-12-03', amount: 62.4, note: 'Groceries' });
+      db.actual.moves.push({ id: 'm1', date: '2026-12-04', amount: 80, bucket: 'travel' });
+      db.actual.purchases.push({ id: 'p1', date: '2026-12-05', amount: 120, bucket: 'toys', name: 'Headphones' });
+      db.actual.adjust = [{ id: 'j1', date: '2026-12-06', fund: 'emergency', amount: -45 }];
+      const sim = E.simulate(db.plan, db.actual, { today: TODAY });
+      const txns = L.fromV3(db, sim, TODAY), real = L.balances(db.plan, txns, TODAY);
+      const old = { checking: E.checking(db.plan, db.actual, sim, TODAY), emergency: E.balanceAsOf(sim, 'emergency', TODAY, db.plan.emergency.start), invest: E.balanceAsOf(sim, 'invest', TODAY, db.plan.invest.start) };
+      for (const b of db.plan.buckets) old[b.id] = E.balanceAsOf(sim, b.id, TODAY, b.start);
+      const diff = {}; for (const k in old) if (Math.abs(old[k] - real[k]) > 0.01) diff[k] = [old[k], real[k]];
+      return { diff, checking: real.checking, funds: Object.keys(old).length };
+    }""")
+    assert got["diff"] == {}, got
+    assert got["funds"] >= 6

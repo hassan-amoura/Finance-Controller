@@ -1,6 +1,6 @@
 // folio service worker — network first, falls back to cache so the app opens offline.
-const CACHE = "folio-v3-3";
-const FILES = ["./", "./index.html", "./style.css", "./engine.js", "./importer.js", "./app.js", "./icon.svg", "./manifest.webmanifest"];
+const CACHE = "folio-v4-1";
+const FILES = ["./", "./index.html", "./style.css", "./engine.js", "./ledger.js", "./importer.js", "./app.js", "./icon.svg", "./manifest.webmanifest"];
 self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });
 self.addEventListener("fetch", e => {
